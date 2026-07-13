@@ -8,6 +8,7 @@ GitHub 공개 릴리즈를 만들기 전 확인용 문서입니다. 설치 설�
 - README 미리보기 이미지가 현재 화면과 맞는지 확인합니다.
 - 개인 기상청 API 키가 커밋되지 않았는지 확인합니다.
 - 디스플레이, 웹 UI, 업데이트 경로를 실제 기기에서 한 번 확인합니다.
+- LittleFS가 비어 있거나 마운트되지 않은 상태에서 `/legacyupdate` 복구 페이지가 열리는지 확인합니다.
 
 ```sh
 git status --short
@@ -76,5 +77,6 @@ git ls-remote origin refs/heads/main refs/tags/vYYYY.MM.DD
 - 웹 UI 접속
 - `firmware.bin` 업데이트
 - `littlefs.bin` 업데이트
+- `/legacyupdate`의 `FileSystem` 항목을 통한 `littlefs.bin` 복구
 - 기상청 API 키 저장과 검증
 - 지역 저장 후 디스플레이 날씨 갱신

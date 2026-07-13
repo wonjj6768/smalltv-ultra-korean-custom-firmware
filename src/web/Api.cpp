@@ -24,6 +24,7 @@
 #include <LittleFS.h>
 #include <Updater.h>
 #include <WiFiClient.h>
+#include <flash_hal.h>
 #include <time.h>
 
 #include "web/Webserver.h"
@@ -49,12 +50,15 @@ static volatile bool otaCancelRequested = false;
 static size_t otaTotal = 0;
 static bool otaFsUnmounted = false;
 static int otaMode = U_FLASH;
+static size_t otaCapacity = 0;
+static unsigned long otaRestartAtMs = 0;
 static unsigned long otaLastProgressDrawMs = 0;
 static int otaLastProgressPercent = -1;
 
 static constexpr int OTA_TEXT_X_OFFSET = 50;
 static constexpr int OTA_TEXT_Y_OFFSET = 80;
 static constexpr int OTA_LOADING_Y_OFFSET = 110;
+static constexpr unsigned long OTA_RESTART_DELAY_MS = 1500UL;
 
 static void otaHandleStart(HTTPUpload& upload, int mode);
 static void otaHandleWrite(HTTPUpload& upload);
@@ -386,8 +390,11 @@ void handleOtaStatus(Webserver* webserver) {
     doc["inProgress"] = otaInProgress;
     doc["bytesWritten"] = otaSize;
     doc["totalBytes"] = otaTotal;
+    doc["capacityBytes"] = otaCapacity;
+    doc["mode"] = otaMode == U_FS ? "filesystem" : "firmware";
     doc["error"] = otaError;
     doc["message"] = otaStatus;
+    doc["rebootPending"] = otaRestartAtMs != 0;
 
     String json;
     serializeJson(doc, json);
@@ -1901,10 +1908,10 @@ void handleOtaFinished(Webserver* webserver) {
     }
 
     JsonDocument doc;
-    int constexpr rebootDelayMs = 5000;
-
     doc["status"] = "Upload successful";
     doc["message"] = otaStatus;
+    doc["bytesWritten"] = otaSize;
+    doc["mode"] = otaMode == U_FS ? "filesystem" : "firmware";
 
     if (otaError) {
         doc["status"] = "Error";
@@ -1917,15 +1924,23 @@ void handleOtaFinished(Webserver* webserver) {
     serializeJson(doc, json);
 
     setCorsHeaders(webserver);
-    webserver->raw().send(HTTP_CODE_OK, "application/json", json);
+    webserver->raw().send(otaError ? HTTP_CODE_INTERNAL_ERROR : HTTP_CODE_OK, "application/json", json);
 
     if (!otaError) {
-        if (otaMode == U_FS) {
+        if (otaMode == U_FS && !otaFsUnmounted) {
             configManager.save();
         }
-        delay(rebootDelayMs);
-        ESP.restart();  // NOLINT(readability-static-accessed-through-instance)
+        otaRestartAtMs = millis() + OTA_RESTART_DELAY_MS;
     }
+}
+
+void serviceOtaUpdate() {
+    if (otaRestartAtMs == 0 || static_cast<long>(millis() - otaRestartAtMs) < 0) {
+        return;
+    }
+
+    otaRestartAtMs = 0;
+    ESP.restart();  // NOLINT(readability-static-accessed-through-instance)
 }
 
 /**
@@ -2263,6 +2278,7 @@ static void otaHandleStart(HTTPUpload& upload, int mode) {
     otaStatus = "";
     otaInProgress = true;
     otaCancelRequested = false;
+    otaRestartAtMs = 0;
     otaMode = mode;
     otaTotal = static_cast<size_t>(upload.contentLength);
     otaLastProgressDrawMs = 0;
@@ -2277,13 +2293,12 @@ static void otaHandleStart(HTTPUpload& upload, int mode) {
     int constexpr security_space = 0x1000;
     u_int constexpr bin_mask = 0xFFFFF000;
 
-    FSInfo fs_info;
-    LittleFS.info(fs_info);
-    size_t fsSize = fs_info.totalBytes;
+    const size_t fsSize = static_cast<size_t>(FS_PHYS_SIZE);
     size_t maxSketchSpace =
         (ESP.getFreeSketchSpace() - security_space) &  // NOLINT(readability-static-accessed-through-instance)
         bin_mask;
     size_t place = (mode == U_FS) ? fsSize : maxSketchSpace;
+    otaCapacity = place;
 
     otaFsUnmounted = false;
     if (mode == U_FS) {
@@ -2366,8 +2381,10 @@ static void otaHandleEnd(HTTPUpload& /*upload*/, int mode) {
         if (Update.end(true)) {
             if (mode == U_FS) {
                 Logger::info("OTA FS update complete, mounting file system...", "API::OTA");
-                LittleFS.begin();
-                otaFsUnmounted = false;
+                otaFsUnmounted = !LittleFS.begin();
+                if (otaFsUnmounted) {
+                    Logger::warn("LittleFS remount deferred until reboot", "API::OTA");
+                }
             }
 
             otaStatus = String("Update OK (") + String(otaSize) + " bytes)";

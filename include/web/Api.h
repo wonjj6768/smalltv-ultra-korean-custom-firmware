@@ -32,6 +32,7 @@ void handleSystemVersion(Webserver* webserver);
 void handleSystemUpdateAvailableSet(Webserver* webserver);
 void handleOtaStatus(Webserver* webserver);
 void handleOtaCancel(Webserver* webserver);
+void serviceOtaUpdate();
 
 void handleGifUpload(Webserver* webserver);
 void handleListGifs(Webserver* webserver);

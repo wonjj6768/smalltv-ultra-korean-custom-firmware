@@ -101,6 +101,13 @@ footer a{color:#0b63ce}
 </body>
 </html>)rawliteral";
 
+static const char RECOVERY_HOME_HTML[] PROGMEM = R"rawliteral(<!doctype html>
+<html lang="en"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>SmallTV Ultra Recovery</title><style>body{font-family:sans-serif;max-width:620px;margin:2rem auto;padding:1rem;line-height:1.5}a{display:inline-block;padding:.8rem 1rem;background:#0b63ce;color:#fff;text-decoration:none;border-radius:.5rem}</style></head>
+<body><h1>SmallTV Ultra Recovery</h1><p>The LittleFS web interface is unavailable. Firmware recovery remains active.</p>
+<p><a href="/legacyupdate">Open firmware and filesystem updater</a></p>
+<p>Upload <strong>littlefs.bin</strong> using the <strong>FileSystem</strong> form.</p></body></html>)rawliteral";
+
 static void runBootDashboardFlow() {
     DisplayManager::pauseClock(0);
     DisplayManager::drawClock();
@@ -110,6 +117,20 @@ static void registerFastRootHome() {
     webserver->raw().on("/", HTTP_GET, []() {
         webserver->raw().sendHeader("Cache-Control", "no-cache, no-store, must-revalidate");
         webserver->raw().send_P(200, "text/html", ROOT_HOME_HTML);
+    });
+}
+
+static void registerRecoveryHome() {
+    webserver->raw().on("/", HTTP_GET, []() {
+        webserver->raw().sendHeader("Cache-Control", "no-cache, no-store, must-revalidate");
+        webserver->raw().send_P(200, "text/html", RECOVERY_HOME_HTML);
+    });
+}
+
+static void registerRecoveryRedirect() {
+    webserver->raw().on("/recovery", HTTP_GET, []() {
+        webserver->raw().sendHeader("Location", "/legacyupdate");
+        webserver->raw().send(302, "text/plain", "Open /legacyupdate");
     });
 }
 
@@ -187,9 +208,11 @@ void setup() {
 
     registerApiEndpoints(webserver);
     httpUpdater.setup(&webserver->raw(), "/legacyupdate");
+    registerRecoveryRedirect();
 
     if (!littleFsReadyForStatic) {
         g_legacyUpdateModeEnabled = true;
+        registerRecoveryHome();
         Logger::warn("Enabled legacy OTA route because LittleFS is unavailable or empty", "Global");
     } else {
         g_legacyUpdateModeEnabled = false;
@@ -203,6 +226,7 @@ void setup() {
 }
 
 void loop() {
+    serviceOtaUpdate();
     pumpDisplayDue();
 
     if (webserver != nullptr) {
