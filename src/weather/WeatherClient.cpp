@@ -496,12 +496,6 @@ static bool parseKmaDailyHighStream(Client& client,
     bool foundTmx = false;
     bool foundTmp = false;
     float tmpHigh = -100.0F;
-    bool foundFallbackTmx = false;
-    float fallbackTmxHigh = 0.0F;
-    char fallbackTmxDate[12] = {};
-    bool foundFallbackTmp = false;
-    float fallbackTmpHigh = -100.0F;
-    char fallbackTmpDate[12] = {};
 
     while (expectedBytes <= 0 || readCount < expectedBytes) {
         if (!client.available()) {
@@ -531,31 +525,15 @@ static bool parseKmaDailyHighStream(Client& client,
             char value[24] = {};
             if (copyJsonField(objectJson, "category", category, sizeof(category)) &&
                 copyJsonField(objectJson, "fcstDate", fcstDate, sizeof(fcstDate)) &&
+                strcmp(fcstDate, todayDate.c_str()) == 0 &&
                 copyJsonField(objectJson, "fcstValue", value, sizeof(value))) {
                 if (strcmp(category, "TMX") == 0) {
-                    const float temperature = parseOptionalFloat(value, todayHighTemperature);
-                    if (strcmp(fcstDate, todayDate.c_str()) == 0) {
-                        todayHighTemperature = temperature;
-                        foundTmx = true;
-                    } else if (!foundFallbackTmx) {
-                        fallbackTmxHigh = temperature;
-                        strncpy(fallbackTmxDate, fcstDate, sizeof(fallbackTmxDate) - 1);
-                        foundFallbackTmx = true;
-                    }
+                    todayHighTemperature = parseOptionalFloat(value, todayHighTemperature);
+                    foundTmx = true;
                 } else if (strcmp(category, "TMP") == 0 && !foundTmx) {
                     const float temperature = parseOptionalFloat(value, tmpHigh);
-                    if (strcmp(fcstDate, todayDate.c_str()) == 0) {
-                        tmpHigh = foundTmp ? std::max(tmpHigh, temperature) : temperature;
-                        foundTmp = true;
-                    } else if (!foundFallbackTmx) {
-                        if (!foundFallbackTmp) {
-                            strncpy(fallbackTmpDate, fcstDate, sizeof(fallbackTmpDate) - 1);
-                            fallbackTmpHigh = temperature;
-                            foundFallbackTmp = true;
-                        } else if (strcmp(fcstDate, fallbackTmpDate) == 0) {
-                            fallbackTmpHigh = std::max(fallbackTmpHigh, temperature);
-                        }
-                    }
+                    tmpHigh = foundTmp ? std::max(tmpHigh, temperature) : temperature;
+                    foundTmp = true;
                 }
             }
             recording = false;
@@ -569,14 +547,8 @@ static bool parseKmaDailyHighStream(Client& client,
         highDate = todayDate;
     } else if (foundTmx) {
         highDate = todayDate;
-    } else if (foundFallbackTmx) {
-        todayHighTemperature = fallbackTmxHigh;
-        highDate = fallbackTmxDate;
-    } else if (foundFallbackTmp) {
-        todayHighTemperature = fallbackTmpHigh;
-        highDate = fallbackTmpDate;
     }
-    return foundTmx || foundTmp || foundFallbackTmx || foundFallbackTmp;
+    return foundTmx || foundTmp;
 }
 
 static bool fetchKmaDailyHighTemperature(const IPAddress& address,
