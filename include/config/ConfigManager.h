@@ -44,6 +44,9 @@ class ConfigManager {
     ConfigManager(const char* filename = "/config.json");
     bool load();
     bool save();
+    bool backupForFilesystemUpdate();
+    bool hasSettingsSnapshot() const { return _snapshotReady; }
+    bool settingsFilePending() const { return _filePending; }
     void setWiFi(const char* newSsid, const char* newPassword);
     const char* getSSID() const;
     const char* getPassword() const;
@@ -115,6 +118,13 @@ class ConfigManager {
     void setNtpServer(const char* s) {
         if (s) ntp_server = s;
     }
+   private:
+    void fillSettings(JsonDocument& document) const;
+    void applySettings(const JsonDocument& document);
+    bool persistFile(const String& snapshot);
+    uint32_t _generation = 0;
+    bool _snapshotReady = false;
+    bool _filePending = false;
 };
 
 #endif  // CONFIG_MANAGER_H

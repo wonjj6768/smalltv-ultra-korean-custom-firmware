@@ -9,4 +9,5 @@ uint64_t uptimeSeconds();
 uint32_t minimumHeap();
 uint32_t minimumBlock();
 uint32_t longestServiceMs();
+uint32_t bootId();
 }  // namespace SystemHealth

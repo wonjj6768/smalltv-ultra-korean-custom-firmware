@@ -28,6 +28,8 @@ class SecureStorage {
     SecureStorage(size_t eepromSize = 2048);
     bool begin();
     bool put(const char* key, const char* value);
+    struct Entry { const char* key; const char* value; };
+    bool putMany(const Entry* entries, size_t count);
     bool remove(const char* key);
     bool clear();
     String get(const char* key, const char* defaultValue = nullptr);
@@ -38,7 +40,7 @@ class SecureStorage {
    private:
     size_t _eepromSize;
     bool loadToMemory();
-    bool flushToEEPROM();
+    bool flushDocument(const JsonDocument& document);
     JsonDocument _doc;
     bool _ready = false;
 };

@@ -46,14 +46,32 @@ def main():
     if args.display_only:
         display_test(compiler)
         return
-    for name in ('WeatherTests', 'NtpTests', 'RuntimeTests', 'WifiTests'):
+    for name in ('WeatherTests', 'NtpTests', 'RuntimeTests', 'WifiTests', 'OtaTests', 'JournalTests'):
         executable = BUILD / (name + ('.exe' if os.name == 'nt' else ''))
         subprocess.run([compiler, '-std=c++17', '-O2', '-Wall', '-Wextra', '-Werror',
                         '-D_CRT_SECURE_NO_WARNINGS', '-Itests/host/stubs', '-Iinclude',
                         str(ROOT / 'tests/host' / (name + '.cpp')), '-o', str(executable)],
                        cwd=ROOT, check=True)
         subprocess.run([str(executable)], cwd=ROOT, check=True)
-    subprocess.run(['node', 'tests/ntp-handler.test.cjs'], cwd=ROOT, check=True)
+    for script in ('ntp-handler', 'ota-integrity', 'ota-handler', 'wifi-handler'):
+        subprocess.run(['node', f'tests/{script}.test.cjs'], cwd=ROOT, check=True)
+    json_headers = ROOT / '.pio/libdeps/esp12e/ArduinoJson/src'
+    if json_headers.is_dir():
+        executable = BUILD / ('ConfigTests.exe' if os.name == 'nt' else 'ConfigTests')
+        subprocess.run([compiler, '-std=c++17', '-O2', '-Wall', '-Wextra', '-Werror',
+                        '-D_CRT_SECURE_NO_WARNINGS', '-DARDUINOJSON_ENABLE_ARDUINO_STRING=1',
+                        '-Itests/config-stubs', '-Iinclude', '-I' + str(json_headers), '-Itools/host-exact',
+                        str(ROOT / 'tests/host/ConfigTests.cpp'), '-o', str(executable)], cwd=ROOT, check=True)
+        subprocess.run([str(executable)], cwd=ROOT, check=True)
+    else:
+        raise SystemExit('Config integration tests require ArduinoJson: build the firmware, then rerun tests.')
+    for name in ('OtaBackendTests', 'OtaControllerTests'):
+        executable = BUILD / (name + ('.exe' if os.name == 'nt' else ''))
+        subprocess.run([compiler, '-std=c++17', '-O2', '-Wall', '-Wextra', '-Werror',
+                        '-D_CRT_SECURE_NO_WARNINGS', '-DATOMIC_FS_UPDATE', '-DARDUINOJSON_ENABLE_ARDUINO_STRING=1',
+                        '-Itests/ota-stubs', '-Iinclude', '-I' + str(json_headers),
+                        str(ROOT / 'tests/host' / (name + '.cpp')), '-o', str(executable)], cwd=ROOT, check=True)
+        subprocess.run([str(executable)], cwd=ROOT, check=True)
 
 
 if __name__ == '__main__':

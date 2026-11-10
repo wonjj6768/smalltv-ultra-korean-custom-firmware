@@ -133,7 +133,7 @@ auto Webserver::beginFS(bool formatIfFailed) -> bool {
  */
 void Webserver::begin() {
     Logger::info("Starting webserver", "Webserver");
-    _server.collectHeaders(ACCEPT_ENCODING_HEADER);
+    _server.collectHeaders(ACCEPT_ENCODING_HEADER, "X-Update-Size", "X-Update-MD5");
     _server.begin();
 }
 // NOLINTEND(readability-convert-member-functions-to-static)

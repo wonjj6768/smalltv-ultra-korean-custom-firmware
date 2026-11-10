@@ -22,11 +22,11 @@
 #include <Arduino_GFX_Library.h>
 #include <SPI.h>
 #include <ESP8266WiFi.h>
-#include <ESP8266HTTPUpdateServer.h>
 
 #include <Logger.h>
 #include "project_version.h"
 #include "config/ConfigManager.h"
+#include "config/PersonalWiFi.h"
 #include "wireless/WiFiManager.h"
 #include "display/DisplayManager.h"
 #include "web/Webserver.h"
@@ -35,12 +35,13 @@
 #include "weather/WeatherClient.h"
 #include "runtime/Timing.h"
 #include "runtime/SystemHealth.h"
+#include "update/OtaManager.h"
 
 ConfigManager configManager;
 const char* AP_SSID = "GeekMagic";
 const char* AP_PASSWORD = "";
 WiFiManager* wifiManager = nullptr;
-ESP8266HTTPUpdateServer httpUpdater;
+bool g_filesystemReady = false;
 bool g_legacyUpdateModeEnabled = false;
 static constexpr const char* KV_SALT_STR = "GeekMagicOpenFirmwareIsAwesome";
 
@@ -129,13 +130,6 @@ static void registerRecoveryHome() {
     });
 }
 
-static void registerRecoveryRedirect() {
-    webserver->raw().on("/recovery", HTTP_GET, []() {
-        webserver->raw().sendHeader("Location", "/legacyupdate");
-        webserver->raw().send(302, "text/plain", "Open /legacyupdate");
-    });
-}
-
 static void pumpDisplayDue(bool force = false) {
     const unsigned long now = millis();
     if (force || Timing::due(now, g_nextDisplayUpdateMs)) {
@@ -150,8 +144,7 @@ static void pumpDisplayDue(bool force = false) {
  * @return true if filesystem root has any file/dir entry
  */
 static auto littleFsHasEntries() -> bool {
-    Dir dir = LittleFS.openDir("/");
-    return dir.next();
+    return LittleFS.exists("/web/index.html") && LittleFS.exists("/web/js/main.js");
 }
 
 /**
@@ -164,8 +157,10 @@ void setup() {
     Serial.println("");
     Logger::info(("SmallTV-Ultra Korean Custom Firmware " + String(PROJECT_VER_STR)).c_str());
 
+    LittleFS.setConfig(LittleFSConfig(false));
     const bool littleFsMounted = LittleFS.begin();
-    bool littleFsReadyForStatic = littleFsMounted;
+    bool littleFsReadyForStatic = littleFsMounted && littleFsHasEntries();
+    g_filesystemReady = littleFsReadyForStatic;
 
     if (!littleFsMounted) {
         Logger::error("Failed to mount LittleFS");
@@ -185,12 +180,13 @@ void setup() {
         Logger::info("Configuration loaded successfully");
     }
 
-    if (!configManager.isClockEnabled() && !configManager.isWeatherEnabled()) {
-        configManager.setClockEnabled(true);
-        configManager.setWeatherEnabled(true);
-        configManager.save();
-        Logger::info("Enabled dashboard defaults for boot", "Global");
-    }
+#if defined(SMALLTV_PERSONAL_WIFI)
+    const bool fixedNetworkChanged = strcmp(configManager.getSSID(), PersonalWiFi::ssid()) != 0 ||
+                                     strcmp(configManager.getPassword(), PersonalWiFi::password()) != 0;
+    configManager.setWiFi(PersonalWiFi::ssid(), PersonalWiFi::password());
+    if (fixedNetworkChanged && !configManager.save())
+        Logger::warn("Fixed Wi-Fi remains active; settings journal could not be refreshed", "PersonalWiFi");
+#endif
 
     DisplayManager::begin();
 
@@ -208,8 +204,7 @@ void setup() {
     webserver->begin();
 
     registerApiEndpoints(webserver);
-    httpUpdater.setup(&webserver->raw(), "/legacyupdate");
-    registerRecoveryRedirect();
+    registerOtaRecoveryRoutes(webserver);
 
     if (!littleFsReadyForStatic) {
         g_legacyUpdateModeEnabled = true;
@@ -231,12 +226,12 @@ void loop() {
     serviceOtaUpdate();
     pumpDisplayDue();
 
-    if (webserver != nullptr) {
+    if (webserver != nullptr && !isOtaRebootPending()) {
         webserver->handleClient();
         pumpDisplayDue();
     }
 
-    if (Timing::due(millis(), g_nextServicePollMs)) {
+    if (!isOtaUpdateActive() && Timing::due(millis(), g_nextServicePollMs)) {
         const uint32_t started = millis();
         if (wifiManager != nullptr) wifiManager->loop();
         if (ntpClient != nullptr) {

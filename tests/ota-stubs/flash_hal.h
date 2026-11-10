@@ -1,0 +1,4 @@
+#pragma once
+#define FS_PHYS_ADDR 0x200000U
+#define FS_PHYS_SIZE 2072576U
+#define FS_PHYS_BLOCK 8192U

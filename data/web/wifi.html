@@ -8,7 +8,7 @@
     <link rel="stylesheet" href="./css/style.css?v=20260602d" />
     <script src="./js/alpinejs.min.js?v=20260602d" defer></script>
     <script src="./js/utils.js?v=20260602d"></script>
-    <script src="./js/wifiHandler.js?v=20260602d"></script>
+    <script src="./js/wifiHandler.js?v=20261111"></script>
     <script src="./js/main.js?v=20260602d"></script>
   </head>
   <body>
@@ -31,7 +31,8 @@
               <h3>Connect</h3>
             </div>
           </header>
-          <form @submit.prevent="connect()">
+          <p x-show="fixed">This personal firmware uses fixed Wi-Fi. Connection recovers automatically.</p>
+          <form @submit.prevent="connect()"><fieldset x-bind:disabled="fixed || connecting">
             <label for="ssid">SSID</label>
             <input
               id="ssid"
@@ -92,9 +93,9 @@
               <button type="submit" x-bind:disabled="connecting">
                 Save & Connect
               </button>
-              <button type="button" @click="forget()">Forget</button>
+              <button type="button" @click="forget()">Clear form</button>
             </div>
-          </form>
+          </fieldset></form>
           <p x-text="statusMsg"></p>
         </article>
 
@@ -117,7 +118,7 @@
                 </tr>
               </thead>
               <tbody>
-                <template x-for="net in networks" :key="net.ssid">
+                <template x-for="(net, index) in networks" :key="net.ssid + '|' + index">
                   <tr>
                     <td class="ssid-cell">
                       <strong x-text="net.ssid"></strong>
@@ -127,7 +128,7 @@
                       <span class="bars" x-text="net.bars"></span>
                     </td>
                     <td class="action-cell">
-                      <button @click="selectNetwork(net)">Use</button>
+                      <button @click="selectNetwork(net)" x-bind:disabled="fixed">Use</button>
                     </td>
                   </tr>
                 </template>

@@ -33,6 +33,7 @@
 #include "display/DisplayManager.h"
 
 #include "config/ConfigManager.h"
+#include "config/PersonalWiFi.h"
 #include "wireless/WiFiManager.h"
 #include "ntp/NTPClient.h"
 #include "weather/WeatherClient.h"
@@ -42,29 +43,8 @@ extern ConfigManager configManager;
 extern WiFiManager* wifiManager;
 extern NTPClient* ntpClient;
 extern WeatherClient* weatherClient;
+extern bool g_filesystemReady;
 
-static bool otaError = false;
-static size_t otaSize = 0;
-static String otaStatus;
-static volatile bool otaInProgress = false;
-static volatile bool otaCancelRequested = false;
-static size_t otaTotal = 0;
-static bool otaFsUnmounted = false;
-static int otaMode = U_FLASH;
-static size_t otaCapacity = 0;
-static unsigned long otaRestartAtMs = 0;
-static unsigned long otaLastProgressDrawMs = 0;
-static int otaLastProgressPercent = -1;
-
-static constexpr int OTA_TEXT_X_OFFSET = 50;
-static constexpr int OTA_TEXT_Y_OFFSET = 80;
-static constexpr int OTA_LOADING_Y_OFFSET = 110;
-static constexpr unsigned long OTA_RESTART_DELAY_MS = 1500UL;
-
-static void otaHandleStart(HTTPUpload& upload, int mode);
-static void otaHandleWrite(HTTPUpload& upload);
-static void otaHandleEnd(HTTPUpload& upload, int mode);
-static void otaHandleAborted(HTTPUpload& upload);
 void handleDeleteGif(Webserver* webserver);
 
 static constexpr int WIFI_CONNECT_TIMEOUT_MS = 15000;
@@ -381,53 +361,6 @@ static auto requireBearerToken(Webserver* webserver) -> bool {
 }
 
 /**
- * @brief OTA status endpoint
- */
-void handleOtaStatus(Webserver* webserver) {
-    if (!requireBearerToken(webserver)) {
-        return;
-    }
-
-    JsonDocument doc;
-    doc["inProgress"] = otaInProgress;
-    doc["bytesWritten"] = otaSize;
-    doc["totalBytes"] = otaTotal;
-    doc["capacityBytes"] = otaCapacity;
-    doc["mode"] = otaMode == U_FS ? "filesystem" : "firmware";
-    doc["error"] = otaError;
-    doc["message"] = otaStatus;
-    doc["rebootPending"] = otaRestartAtMs != 0;
-
-    String json;
-    serializeJson(doc, json);
-
-    setCorsHeaders(webserver);
-    webserver->raw().send(HTTP_CODE_OK, "application/json", json);
-}
-
-/**
- * @brief OTA cancel endpoint
- */
-void handleOtaCancel(Webserver* webserver) {
-    if (!requireBearerToken(webserver)) {
-        return;
-    }
-
-    otaCancelRequested = true;
-    otaStatus = "Cancel requested";
-
-    JsonDocument doc;
-    doc["status"] = "cancelling";
-    doc["message"] = "Cancel request received";
-
-    String json;
-    serializeJson(doc, json);
-
-    setCorsHeaders(webserver);
-    webserver->raw().send(HTTP_CODE_OK, "application/json", json);
-}
-
-/**
  * @brief List GIF files and FS info
  * @param webserver Pointer to the Webserver instance
  *
@@ -695,21 +628,28 @@ void handleFactoryReset(Webserver* webserver) {
         return;
     }
 
-    const bool configRemoved = !LittleFS.exists(configManager.filename.c_str()) ||
-                               LittleFS.remove(configManager.filename.c_str());
-    const bool secureCleared = configManager.secure.clear();
+    const bool mounted = LittleFS.begin();
+    const String temporary = String(configManager.filename.c_str()) + ".tmp";
+    const bool configRemoved = mounted && (!LittleFS.exists(configManager.filename.c_str()) ||
+                               LittleFS.remove(configManager.filename.c_str()));
+    const bool temporaryRemoved = mounted && (!LittleFS.exists(temporary) || LittleFS.remove(temporary));
+    const bool secureCleared = configRemoved && temporaryRemoved && configManager.secure.clear();
+    const bool resetOk = configRemoved && temporaryRemoved && secureCleared;
 
     JsonDocument doc;
-    doc["status"] = "resetting";
+    doc["status"] = resetOk ? "resetting" : "error";
     doc["configRemoved"] = configRemoved;
     doc["secureStorageCleared"] = secureCleared;
-    doc["message"] = "User settings cleared. Device will reboot into setup mode.";
+    doc["message"] = resetOk ? F("User settings cleared. Device will reboot into setup mode.")
+                             : F("Could not clear all settings. Repair LittleFS at /legacyupdate and retry.");
 
     String json;
     serializeJson(doc, json);
 
     setCorsHeaders(webserver);
-    webserver->raw().send(HTTP_CODE_OK, "application/json", json);
+    webserver->raw().send(resetOk ? HTTP_CODE_OK : HTTP_CODE_INTERNAL_ERROR, "application/json", json);
+
+    if (!resetOk) return;
 
     DisplayManager::pauseClock(3000);
     DisplayManager::clearScreen();
@@ -729,6 +669,7 @@ void handleSystemVersion(Webserver* webserver) {
 
     JsonDocument doc;
     doc["version"] = PROJECT_VER_STR;
+    doc["profile"] = PersonalWiFi::enabled ? "personal-wifi" : "standard";
     doc["repo"] = "wonjj6768/smalltv-ultra-korean-custom-firmware";
     doc["latest_release_api"] =
         "https://api.github.com/repos/wonjj6768/smalltv-ultra-korean-custom-firmware/releases/latest";
@@ -744,6 +685,10 @@ void handleSystemHealth(Webserver* webserver) {
     if (!requireBearerToken(webserver)) return;
     JsonDocument doc;
     doc["uptime_seconds"] = SystemHealth::uptimeSeconds();
+    doc["boot_id"] = SystemHealth::bootId();
+    doc["filesystem_ready"] = g_filesystemReady;
+    doc["settings_snapshot_ready"] = configManager.hasSettingsSnapshot();
+    doc["settings_file_pending"] = configManager.settingsFilePending();
     doc["free_heap"] = ESP.getFreeHeap();
     doc["minimum_free_heap"] = SystemHealth::minimumHeap();
     doc["max_free_block"] = ESP.getMaxFreeBlockSize();
@@ -1873,109 +1818,6 @@ void handleDisplayStartup(Webserver* webserver) {
 }
 
 /**
- * @brief Handle OTA upload
- * @param webserver Pointer to the Webserver instance
- * @param mode Update mode U_FLASH U_FS
- *
- * @return void
- */
-void handleOtaUpload(Webserver* webserver, int mode) {
-    HTTPUpload& upload = webserver->raw().upload();
-
-    if (upload.status == UPLOAD_FILE_START && !validateBearerToken(webserver)) {
-        otaError = true;
-        otaStatus = "Unauthorized";
-
-        JsonDocument doc;
-        doc["status"] = "error";
-        doc["message"] = "Invalid or missing token";
-
-        String json;
-
-        serializeJson(doc, json);
-        setCorsHeaders(webserver);
-
-        webserver->raw().send(HTTP_CODE_UNAUTHORIZED, "application/json", json);
-
-        return;
-    }
-
-    switch (upload.status) {
-        case UPLOAD_FILE_START:
-            otaHandleStart(upload, mode);
-            break;
-        case UPLOAD_FILE_WRITE:
-            otaHandleWrite(upload);
-            break;
-        case UPLOAD_FILE_END:
-            otaHandleEnd(upload, mode);
-            break;
-        case UPLOAD_FILE_ABORTED:
-            otaHandleAborted(upload);
-            break;
-        default:
-            break;
-    }
-}
-
-/**
- * @brief Handle OTA finished
- * @param webserver Pointer to the Webserver instance
- *
- * @return void
- */
-void handleOtaFinished(Webserver* webserver) {
-    if (!validateBearerToken(webserver)) {
-        JsonDocument doc;
-        doc["status"] = "error";
-        doc["message"] = "Invalid or missing token";
-
-        String json;
-        serializeJson(doc, json);
-        setCorsHeaders(webserver);
-
-        webserver->raw().send(HTTP_CODE_UNAUTHORIZED, "application/json", json);
-
-        return;
-    }
-
-    JsonDocument doc;
-    doc["status"] = "Upload successful";
-    doc["message"] = otaStatus;
-    doc["bytesWritten"] = otaSize;
-    doc["mode"] = otaMode == U_FS ? "filesystem" : "firmware";
-
-    if (otaError) {
-        doc["status"] = "Error";
-    }
-
-    otaInProgress = false;
-    otaCancelRequested = false;
-
-    String json;
-    serializeJson(doc, json);
-
-    setCorsHeaders(webserver);
-    webserver->raw().send(otaError ? HTTP_CODE_INTERNAL_ERROR : HTTP_CODE_OK, "application/json", json);
-
-    if (!otaError) {
-        if (otaMode == U_FS && !otaFsUnmounted) {
-            configManager.save();
-        }
-        otaRestartAtMs = millis() + OTA_RESTART_DELAY_MS;
-    }
-}
-
-void serviceOtaUpdate() {
-    if (otaRestartAtMs == 0 || static_cast<long>(millis() - otaRestartAtMs) < 0) {
-        return;
-    }
-
-    otaRestartAtMs = 0;
-    ESP.restart();  // NOLINT(readability-static-accessed-through-instance)
-}
-
-/**
  * @brief Play a GIF from LittleFS full screen
  *
  * @param webserver Pointer to the Webserver instance
@@ -2206,6 +2048,17 @@ void handleWifiConnect(Webserver* webserver) {
         return;
     }
 
+    if (PersonalWiFi::enabled) {
+        JsonDocument response;
+        response["status"] = "error";
+        response["message"] = "Wi-Fi is fixed in this personal firmware";
+        response["fixedSsid"] = PersonalWiFi::ssid();
+        String json; serializeJson(response, json);
+        setCorsHeaders(webserver);
+        webserver->raw().send(409, "application/json", json);
+        return;
+    }
+
     String body = webserver->raw().arg("plain");
     JsonDocument doc;
     DeserializationError err = deserializeJson(doc, body);
@@ -2283,6 +2136,8 @@ void handleWifiStatus(Webserver* webserver) {
 
     bool connected = (wifiManager != nullptr) && WiFiManager::isConnected();
 
+    resp["fixed"] = PersonalWiFi::enabled;
+    if (PersonalWiFi::enabled) resp["fixedSsid"] = PersonalWiFi::ssid();
     resp["connected"] = connected;
     resp["ssid"] = connected ? WiFiManager::getConnectedSSID() : "";
     resp["ip"] = connected ? wifiManager->getIP().toString() : "";
@@ -2292,175 +2147,6 @@ void handleWifiStatus(Webserver* webserver) {
 
     setCorsHeaders(webserver);
     webserver->raw().send(HTTP_CODE_OK, "application/json", jsonOut);
-}
-
-/**
- * @brief Handle OTA start
- *
- * @param upload Reference to the HTTPUpload object
- * @param mode Update mode U_FLASH or U_FS
- *
- * @return void
- */
-static void otaHandleStart(HTTPUpload& upload, int mode) {
-    Logger::info((String("OTA start: ") + upload.filename).c_str(), "API::OTA");
-
-    otaError = false;
-    otaSize = 0;
-    otaStatus = "";
-    otaInProgress = true;
-    otaCancelRequested = false;
-    otaRestartAtMs = 0;
-    otaMode = mode;
-    otaTotal = static_cast<size_t>(upload.contentLength);
-    otaLastProgressDrawMs = 0;
-    otaLastProgressPercent = -1;
-
-    DisplayManager::pauseClock(60000);
-    DisplayManager::clearScreen();
-    DisplayManager::drawTextWrapped(OTA_TEXT_X_OFFSET, OTA_TEXT_Y_OFFSET, F("업로드 중..."), 2, LCD_WHITE,
-                                    LCD_BLACK, true);
-    DisplayManager::drawLoadingBar(0.0F, OTA_LOADING_Y_OFFSET);
-
-    int constexpr security_space = 0x1000;
-    u_int constexpr bin_mask = 0xFFFFF000;
-
-    const size_t fsSize = static_cast<size_t>(FS_PHYS_SIZE);
-    size_t maxSketchSpace =
-        (ESP.getFreeSketchSpace() - security_space) &  // NOLINT(readability-static-accessed-through-instance)
-        bin_mask;
-    size_t place = (mode == U_FS) ? fsSize : maxSketchSpace;
-    otaCapacity = place;
-
-    otaFsUnmounted = false;
-    if (mode == U_FS) {
-        LittleFS.end();
-        otaFsUnmounted = true;
-        delay(50);
-    }
-
-    if (!Update.begin(place, mode)) {
-        otaError = true;
-        otaStatus = Update.getErrorString();
-        Logger::error((String("Update.begin failed: ") + otaStatus).c_str(), "API::OTA");
-        if (otaFsUnmounted) {
-            LittleFS.begin();
-            otaFsUnmounted = false;
-        }
-    }
-}
-
-/**
- * @brief Handle OTA write
- *
- * @param upload Reference to the HTTPUpload object
- *
- * @return void
- */
-static void otaHandleWrite(HTTPUpload& upload) {
-    if (!otaError) {
-        if (otaCancelRequested) {
-            Update.end();
-            otaError = true;
-            otaStatus = "Update canceled";
-            otaInProgress = false;
-            Logger::warn("OTA canceled by user", "API::OTA");
-
-            DisplayManager::drawTextWrapped(OTA_TEXT_X_OFFSET, OTA_TEXT_Y_OFFSET, F("취소됨"), 2, LCD_WHITE,
-                                            LCD_BLACK, true);
-            DisplayManager::drawLoadingBar(0.0F, OTA_LOADING_Y_OFFSET);
-
-            return;
-        }
-
-        if (Update.write(upload.buf, upload.currentSize) != upload.currentSize) {
-            otaError = true;
-            otaStatus = Update.getErrorString();
-            Logger::error((String("Write failed: ") + otaStatus).c_str(), "API::OTA");
-        }
-
-        otaSize += upload.currentSize;
-
-        float progress = 0.0F;
-        if (otaTotal > 0) {
-            progress = static_cast<float>(otaSize) / static_cast<float>(otaTotal);
-        }
-        const int percent = static_cast<int>(progress * 100.0F);
-        const unsigned long nowMs = millis();
-        const bool shouldRedraw =
-            otaLastProgressPercent < 0 || percent >= 100 || percent != otaLastProgressPercent ||
-            (nowMs - otaLastProgressDrawMs) >= 250UL;
-        if (shouldRedraw) {
-            DisplayManager::drawLoadingBar(progress, OTA_LOADING_Y_OFFSET);
-            otaLastProgressDrawMs = nowMs;
-            otaLastProgressPercent = percent;
-        }
-
-        delay(0);
-    }
-}
-
-/**
- * @brief Handle OTA end
- *
- * @param upload Reference to the HTTPUpload object
- * @param mode Update mode U_FLASH or U_FS
- *
- * @return void
- */
-static void otaHandleEnd(HTTPUpload& /*upload*/, int mode) {
-    if (!otaError) {
-        if (Update.end(true)) {
-            if (mode == U_FS) {
-                Logger::info("OTA FS update complete, mounting file system...", "API::OTA");
-                otaFsUnmounted = !LittleFS.begin();
-                if (otaFsUnmounted) {
-                    Logger::warn("LittleFS remount deferred until reboot", "API::OTA");
-                }
-            }
-
-            otaStatus = String("Update OK (") + String(otaSize) + " bytes)";
-            Logger::info(otaStatus.c_str(), "API::OTA");
-
-            DisplayManager::drawLoadingBar(1.0F, OTA_LOADING_Y_OFFSET);
-            DisplayManager::drawTextWrapped(OTA_TEXT_X_OFFSET, OTA_TEXT_Y_OFFSET, F("완료!"), 2, LCD_WHITE,
-                                            LCD_BLACK, true);
-        } else {
-            otaError = true;
-            otaStatus = Update.getErrorString();
-            if (mode == U_FS && otaFsUnmounted) {
-                LittleFS.begin();
-                otaFsUnmounted = false;
-            }
-        }
-    }
-
-    if (mode == U_FS && otaError && otaFsUnmounted) {
-        LittleFS.begin();
-        otaFsUnmounted = false;
-    }
-}
-
-/**
- * @brief Handle OTA aborted
- *
- * @param upload Reference to the HTTPUpload object
- *
- * @return void
- */
-static void otaHandleAborted(HTTPUpload& /*upload*/) {
-    Update.end();
-    otaError = true;
-    otaStatus = "Update aborted";
-    otaInProgress = false;
-    otaCancelRequested = false;
-    if (otaFsUnmounted) {
-        LittleFS.begin();
-        otaFsUnmounted = false;
-    }
-
-    DisplayManager::drawTextWrapped(OTA_TEXT_X_OFFSET, OTA_TEXT_Y_OFFSET, F("중단됨"), 2, LCD_WHITE, LCD_BLACK, true);
-    DisplayManager::drawLoadingBar(0.0F, OTA_LOADING_Y_OFFSET);
 }
 
 /**

@@ -29,6 +29,7 @@
 - `bridge-firmware.bin`: 순정 펌웨어 OTA 제한을 넘기기 위한 중간 펌웨어
 - `firmware.bin`: 메인 펌웨어
 - `littlefs.bin`: 웹 UI, 아이콘, 지역 데이터
+- `littlefs.bin.gz`: 웹 OTA용 압축 LittleFS
 - `SHA256SUMS.txt`: 릴리즈 파일 체크섬
 
 ## 설치 요약
@@ -38,9 +39,9 @@
 1. 순정 OTA 페이지에서 `bridge-firmware.bin` 업로드
 2. 기기가 만든 `GeekMagic` AP에 접속
 3. `http://192.168.4.1/bridgeupdate`에서 `firmware.bin` 업로드
-4. 재부팅 후 기기 웹 UI에서 `littlefs.bin` 업로드
+4. 재부팅 후 내장 복구 페이지 `/legacyupdate`에서 `littlefs.bin.gz` 업로드
 
-이미 이 커스텀 펌웨어가 설치된 기기는 웹 UI의 업데이트 페이지에서 `firmware.bin`과 `littlefs.bin`을 업데이트하면 됩니다. 업데이트 중에는 브라우저 탭을 닫지 마세요.
+이미 이 커스텀 펌웨어가 설치된 기기는 `firmware.bin`을 먼저 업데이트하고 재부팅을 확인한 뒤 `littlefs.bin.gz`를 업데이트합니다. 새 업데이터는 압축되지 않은 `littlefs.bin`도 브라우저에서 변환하며 저장된 Wi-Fi·날씨·밝기 설정을 보존합니다. 업데이트 중에는 브라우저 탭을 닫지 마세요.
 
 자세한 설치/복구 절차는 [플래싱 가이드](docs/flash-guide.md)를 보세요.
 

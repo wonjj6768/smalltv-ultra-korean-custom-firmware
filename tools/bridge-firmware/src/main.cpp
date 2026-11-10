@@ -4,6 +4,8 @@
 #include <ESP8266WiFi.h>
 #include <SPI.h>
 #include <Updater.h>
+#include <Schedule.h>
+#include "update/EspUpdateBackend.h"
 
 namespace {
 
@@ -86,10 +88,12 @@ Arduino_HWSPI g_lcdBus(LCD_DC_GPIO, -1, &SPI, true);
 Arduino_ST7789 g_lcd(&g_lcdBus, -1, 0, true, LCD_W, LCD_H);
 ESP8266WebServer g_server(80);
 
-bool g_updateFailed = false;
-bool g_updateFinished = false;
-String g_updateStatus;
-unsigned long g_restartAtMs = 0;
+FirmwareUpdate::EspUpdateBackend g_backend;
+FirmwareUpdate::OtaSession g_session(g_backend);
+unsigned g_requestFiles = 0;
+bool g_timeoutRequested = false;
+bool g_guardRegistered = false;
+String g_requestError;
 
 const char BRIDGE_PAGE[] PROGMEM = R"HTML(
 <!doctype html>
@@ -152,7 +156,10 @@ auto drawBridgeScreen(const String& title, const String& line1, const String& li
 
 auto lcdBacklightOn() -> void {
     pinMode(static_cast<uint8_t>(LCD_BACKLIGHT_GPIO), OUTPUT);
-    digitalWrite(static_cast<uint8_t>(LCD_BACKLIGHT_GPIO), LCD_BACKLIGHT_ACTIVE_LOW ? LOW : HIGH);
+    analogWriteRange(1023);
+    analogWriteFreq(1000);
+    const uint16_t activeDuty = 1023 * 60 / 100;
+    analogWrite(static_cast<uint8_t>(LCD_BACKLIGHT_GPIO), LCD_BACKLIGHT_ACTIVE_LOW ? 1023 - activeDuty : activeDuty);
 }
 
 auto lcdHardReset() -> void {
@@ -256,6 +263,7 @@ auto initDisplay() -> void {
 }
 
 auto beginAccessPoint() -> void {
+    WiFi.persistent(false);
     WiFi.mode(WIFI_AP);
     WiFi.softAP(AP_SSID, AP_PASSWORD);
 }
@@ -264,87 +272,80 @@ auto updateStartAllowed(const String& filename) -> bool {
     return filename == "firmware.bin";
 }
 
+String updateMessage() {
+    using namespace FirmwareUpdate;
+    if (g_requestError.length()) return g_requestError;
+    if (g_backend.message().length()) return g_backend.message();
+    if (g_session.error() == Error::Checksum) return F("Firmware CRC mismatch");
+    if (g_session.error() == Error::Length) return F("Incomplete firmware image");
+    if (g_session.error() == Error::MultipleFiles) return F("Upload exactly one firmware.bin");
+    if (g_session.error() == Error::Timeout) return F("Upload timed out");
+    return F("Update not queued; retry firmware.bin");
+}
+
+void startUploadGuard() {
+    if (g_guardRegistered) return;
+    g_guardRegistered = schedule_recurrent_function_us([]() {
+        if (!g_session.busy() || g_session.state() == FirmwareUpdate::State::Committed) {
+            g_guardRegistered = false; return false;
+        }
+        if (g_backend.committing()) return true;
+        if (g_session.expired(millis())) {
+            g_timeoutRequested = true;
+            g_server.client() = WiFiClient();
+            g_guardRegistered = false; return false;
+        }
+        return true;
+    }, 100000);
+    if (!g_guardRegistered) g_session.cancel(FirmwareUpdate::Error::Begin);
+}
+
 void handleLegacyUpdateUpload() {
+    using namespace FirmwareUpdate;
     HTTPUpload& upload = g_server.upload();
-
-    if (upload.status == UPLOAD_FILE_START) {
-        g_updateFailed = false;
-        g_updateFinished = false;
-        g_updateStatus = "";
-
-        if (!updateStartAllowed(upload.filename)) {
-            g_updateFailed = true;
-            g_updateStatus = "Only firmware.bin allowed";
-            drawBridgeScreen("OTA Bridge", String("AP SSID: ") + AP_SSID, "http://192.168.4.1/bridgeupdate", "", "",
-                             "", g_updateStatus, "", LCD_RED);
-            return;
-        }
-
-        const uint32_t sketchSpace = (ESP.getFreeSketchSpace() - 0x1000U) & 0xFFFFF000U;
-        if (!Update.begin(sketchSpace, U_FLASH)) {
-            g_updateFailed = true;
-            g_updateStatus = Update.getErrorString();
-            drawBridgeScreen("OTA Bridge", String("AP SSID: ") + AP_SSID, "http://192.168.4.1/bridgeupdate", "", "",
-                             "", g_updateStatus, "", LCD_RED);
-            return;
-        }
-
-        drawBridgeScreen("OTA Bridge", String("AP SSID: ") + AP_SSID, "http://192.168.4.1/bridgeupdate", "", "",
-                         "", "Uploading", "firmware.bin", LCD_GREEN);
-        return;
-    }
-
-    if (g_updateFailed) {
-        return;
-    }
-
-    if (upload.status == UPLOAD_FILE_WRITE) {
-        if (Update.write(upload.buf, upload.currentSize) != upload.currentSize) {
-            g_updateFailed = true;
-            g_updateStatus = Update.getErrorString();
-            drawBridgeScreen("OTA Bridge", String("AP SSID: ") + AP_SSID, "http://192.168.4.1/bridgeupdate", "", "",
-                             "", g_updateStatus, "", LCD_RED);
-        }
-        return;
-    }
-
-    if (upload.status == UPLOAD_FILE_END) {
-        if (!Update.end(true)) {
-            g_updateFailed = true;
-            g_updateStatus = Update.getErrorString();
-            drawBridgeScreen("OTA Bridge", String("AP SSID: ") + AP_SSID, "http://192.168.4.1/bridgeupdate", "", "",
-                             "", g_updateStatus, "", LCD_RED);
-            return;
-        }
-
-        g_updateFinished = true;
-        g_updateStatus = "Update complete";
-        g_restartAtMs = millis() + 1500UL;
-        drawBridgeScreen("OTA Bridge", "Upload complete", "Rebooting...", "", "", "", "Main firmware next",
-                         "Flash littlefs.bin", LCD_GREEN);
-        return;
-    }
-
-    if (upload.status == UPLOAD_FILE_ABORTED) {
-        g_updateFailed = true;
-        g_updateStatus = "Upload aborted";
-        drawBridgeScreen("OTA Bridge", String("AP SSID: ") + AP_SSID, "http://192.168.4.1/bridgeupdate", "", "",
-                         "", g_updateStatus, "", LCD_RED);
+    switch (upload.status) {
+        case UPLOAD_FILE_START:
+            ++g_requestFiles;
+            if (g_session.state() == State::Committed) { g_requestError = F("Verified image is waiting to reboot"); break; }
+            if (g_requestFiles != 1) { g_session.cancel(Error::MultipleFiles); break; }
+            g_requestError = ""; g_timeoutRequested = false;
+            if (!updateStartAllowed(upload.filename)) {
+                g_requestError = F("Only firmware.bin allowed"); g_session.cancel(Error::Format); break;
+            }
+            if (g_session.begin(Kind::Firmware, stagingCapacity(), 0, nullptr, 0, millis())) {
+                startUploadGuard();
+                drawBridgeScreen("OTA Bridge", "Uploading", "firmware.bin", "", "", "", "", "", LCD_GREEN);
+            }
+            break;
+        case UPLOAD_FILE_WRITE:
+            if (g_requestFiles == 1) g_session.write(upload.buf, upload.currentSize, millis());
+            break;
+        case UPLOAD_FILE_END:
+            if (g_requestFiles == 1) g_session.fileEnd(upload.totalSize, millis());
+            break;
+        case UPLOAD_FILE_ABORTED:
+            g_session.cancel(g_timeoutRequested ? Error::Timeout : Error::Cancelled);
+            g_requestFiles = 0;
+            drawBridgeScreen("OTA Bridge", "Upload stopped", "Retry firmware.bin", "", "", "", "", "", LCD_RED);
+            break;
+        default: break;
     }
 }
 
 void handleLegacyUpdatePost() {
-    if (g_updateFailed) {
-        g_server.send(400, "text/plain", g_updateStatus);
+    using namespace FirmwareUpdate;
+    const bool complete = g_requestFiles == 1 && g_session.state() == State::Validated && g_session.finishRequest(millis());
+    g_requestFiles = 0;
+    g_server.sendHeader("Connection", "close");
+    if (!complete) {
+        if (g_session.state() != State::Committed) g_session.cancel(g_session.error() == Error::None ? Error::NoFile : g_session.error());
+        g_server.send(g_session.state() == State::Committed ? 409 : 400, "text/plain", updateMessage());
         return;
     }
-
-    if (g_updateFinished) {
-        g_server.send(200, "text/plain", "OK");
-        return;
-    }
-
-    g_server.send(500, "text/plain", "Update failed");
+    g_server.send(200, "text/plain", "Firmware verified. Rebooting; install LittleFS using /legacyupdate after reconnecting.");
+    g_session.scheduleRestart(millis());
+    drawBridgeScreen("OTA Bridge", "Firmware verified", "Rebooting...", "", "", "", "Main firmware next",
+                     "Then LittleFS", LCD_GREEN);
 }
 
 void registerRoutes() {
@@ -376,11 +377,10 @@ void setup() {
 }
 
 void loop() {
-    g_server.handleClient();
+    if (!g_session.restartPending()) g_server.handleClient();
 
-    if (g_updateFinished && g_restartAtMs != 0 && static_cast<long>(millis() - g_restartAtMs) >= 0) {
-        ESP.restart();
-    }
+    if (g_session.expired(millis())) g_session.cancel(FirmwareUpdate::Error::Timeout);
+    if (g_session.restartDue(millis())) ESP.restart();
 
-    delay(2);
+    delay(10);
 }

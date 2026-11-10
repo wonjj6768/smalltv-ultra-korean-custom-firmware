@@ -12,6 +12,10 @@ powershell -ExecutionPolicy Bypass -File tools/build.ps1 -Task All
 
 테스트, 메인·파일시스템·브릿지 빌드, 패키징까지 실행합니다. 산출물과 검증 로그는 `outputs/`, 로컬 도구는 `.tools/`, 임시 파일은 `.work/`에 저장합니다. `-Task Test`, `Firmware`, `Filesystem`, `Bridge`로 개별 실행할 수 있습니다. 검증 범위와 실기기 확인 절차는 [장기 운전 검증](stability-validation.md)을 참고하세요.
 
+개인용 고정 Wi-Fi는 Git에서 제외한 `.private/wifi.json`에 `ssid`와 `password`를 지정하고 `-Task Personal`로 빌드합니다. 일반용 환경 `esp12e`에는 이 값이 포함되지 않습니다. 개인용 환경은 `esp12e-personal`이며, 개인용 패키지의 `firmware.bin`과 디버그 ELF도 이 환경에서 선택합니다. 개인용 파일을 공개 릴리즈에 올리지 않습니다.
+
+`scripts/embed_ota_assets.py`는 복구 HTML·무결성 검사·업로드 클라이언트를 펌웨어에 넣습니다. 이 자산을 수정하면 펌웨어도 다시 빌드해야 합니다. `tools/verify_artifacts.py --personal`은 최종 SHA·펌웨어 CRC·gzip·LittleFS 크기·OTA 공간·내장 자산과 개인/일반 프로필 분리를 확인합니다.
+
 ```sh
 py -m platformio run
 py -m platformio run --target buildfs

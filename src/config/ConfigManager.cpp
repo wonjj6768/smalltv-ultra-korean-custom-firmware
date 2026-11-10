@@ -141,42 +141,21 @@ static auto normalizeTimezoneRegion(const String& value) -> String {
  *
  * @return true if the configuration was successfully loaded and parsed false otherwise
  */
-auto ConfigManager::load() -> bool {
-    if (!LittleFS.begin()) {
-        Logger::error("Failed to mount LittleFS", "ConfigManager");
-        return false;
-    }
-
-    File file = LittleFS.open(filename.c_str(), "r");
-    if (!file) {
-        this->ssid = secure.get("wifi_ssid").c_str();
-        this->password = secure.get("wifi_password").c_str();
-        return save();
-    }
-
-    size_t size = file.size();
-    if (size == 0) {
-        file.close();
-        this->ssid = secure.get("wifi_ssid").c_str();
-        this->password = secure.get("wifi_password").c_str();
-        return save();
-    }
-
-    std::unique_ptr<char[]> buf(new char[size + 1]);
-    file.readBytes(buf.get(), size);
-    buf[size] = '\0';
+namespace {
+constexpr size_t MAX_CONFIG_BYTES = 4096;
+bool readSettingsFile(const char* path, JsonDocument& document) {
+    File file = LittleFS.open(path, "r");
+    if (!file || !file.size() || file.size() > MAX_CONFIG_BYTES) { if (file) file.close(); return false; }
+    const auto error = deserializeJson(document, file);
     file.close();
+    return !error && document.is<JsonObject>();
+}
+}
 
-    JsonDocument doc;
-    DeserializationError error = deserializeJson(doc, buf.get());
-    if (error) {
-        Logger::error(("Failed to parse config file : " + String(error.c_str())).c_str(), "ConfigManager");
-        return false;
-    }
-
-    String ssid = doc["wifi_ssid"] | "";
-    String password = doc["wifi_password"] | "";
-    String ntp_server_cfg = doc["ntp_server"] | "";
+void ConfigManager::applySettings(const JsonDocument& doc) {
+    const char* configuredNtp = doc["ntp_server"] | "";
+    ntp_server = configuredNtp;
+    _generation = doc["settings_generation"] | 0U;
     bool clock_enabled_cfg = doc["clock_enabled"] | clock_enabled;
     bool clock_use_24h_cfg = doc["clock_use_24h"] | clock_use_24h;
     bool weather_enabled_cfg = doc["weather_enabled"] | weather_enabled;
@@ -221,29 +200,51 @@ auto ConfigManager::load() -> bool {
             .c_str();
     this->timezone_offset_minutes = timezone_offset_minutes_cfg;
 
-    String nvs_ssid = secure.get("wifi_ssid", "");
-    String nvs_password = secure.get("wifi_password", "");
-    if ((ssid.length() != 0 && nvs_ssid.length() == 0) || (password.length() != 0 && nvs_password.length() == 0)) {
-        secure.put("wifi_ssid", ssid.c_str());
-        secure.put("wifi_password", password.c_str());
+}
 
-        this->ssid = secure.get("wifi_ssid").c_str();
-        this->password = secure.get("wifi_password").c_str();
-
-        if (ntp_server_cfg.length() != 0) {
-            this->ntp_server = ntp_server_cfg.c_str();
-        }
-
-        // Ensure we delete the wifi credentials from the json config after migrating
-        ConfigManager::save();
-
-        Logger::info("WiFi credentials migrated to SecureStorage", "ConfigManager");
-    } else {
-        this->ssid = secure.get("wifi_ssid").c_str();
-        this->password = secure.get("wifi_password").c_str();
+bool ConfigManager::load() {
+    ssid = secure.get("wifi_ssid", "").c_str();
+    password = secure.get("wifi_password", "").c_str();
+    const String snapshot = secure.get("settings", "");
+    JsonDocument document;
+    bool valid = false, fromJournal = false;
+    if (snapshot.length() && snapshot.length() <= MAX_CONFIG_BYTES) {
+        if (!deserializeJson(document, snapshot) && document.is<JsonObject>()) {
+            valid = fromJournal = true;
+        } else Logger::warn("Invalid settings snapshot; checking config file", "ConfigManager");
     }
-
-    return true;
+    if (LittleFS.begin()) {
+        const String temporary = String(filename.c_str()) + ".tmp";
+        for (const char* path : {filename.c_str(), temporary.c_str()}) {
+            JsonDocument candidate;
+            if (!readSettingsFile(path, candidate)) continue;
+            const uint32_t generation = document["settings_generation"] | 0U;
+            const uint32_t candidateGeneration = candidate["settings_generation"] | 0U;
+            // A bad newest journal sector can leave a valid previous sector.
+            // Keep a newer atomic filesystem snapshot instead of overwriting it
+            // with that older fallback. Bundled defaults have generation zero.
+            if (!valid || static_cast<int32_t>(candidateGeneration - generation) > 0) {
+                document = std::move(candidate);
+                valid = true; fromJournal = false;
+            }
+        }
+    }
+    if (valid) {
+        applySettings(document);
+        if (fromJournal) {
+            _snapshotReady = true;
+            _filePending = !persistFile(snapshot);
+            return true;
+        }
+        // Import old JSON credentials only when no saved credentials exist.
+        if (ssid.empty()) {
+            ssid = document["wifi_ssid"] | "";
+            password = document["wifi_password"] | "";
+        }
+    }
+    // Wi-Fi remains available even with a missing/damaged LittleFS. The complete
+    // settings snapshot lives outside the filesystem that OTA is replacing.
+    return save();
 }
 
 /**
@@ -394,26 +395,8 @@ auto ConfigManager::setWiFi(const char* newSsid, const char* newPassword) -> voi
  *
  * @return true if the configuration was successfully saved false otherwise
  */
-auto ConfigManager::save() -> bool {
-    if (!LittleFS.begin()) {
-        Logger::error("Failed to mount LittleFS", "ConfigManager");
-
-        return false;
-    }
-
-    File file = LittleFS.open(filename.c_str(), "w");
-
-    if (!file) {
-        Logger::error("Failed to open config file for writing", "ConfigManager");
-
-        return false;
-    }
-
-    JsonDocument doc;
-
-    secure.put("wifi_ssid", this->getSSID());
-    secure.put("wifi_password", this->getPassword());
-
+void ConfigManager::fillSettings(JsonDocument& doc) const {
+    doc["settings_generation"] = _generation;
     doc["lcd_rotation"] = lcd_rotation;
     doc["display_brightness"] = display_brightness;
     doc["display_night_brightness_enabled"] = display_night_brightness_enabled;
@@ -436,15 +419,51 @@ auto ConfigManager::save() -> bool {
         doc["ntp_server"] = this->ntp_server.c_str();
     }
 
-    if (serializeJson(doc, file) == 0) {
-        Logger::error("Failed to write config file", "ConfigManager");
-        file.close();
+}
 
+bool ConfigManager::persistFile(const String& snapshot) {
+    if (!LittleFS.begin()) return false;
+    File existing = LittleFS.open(filename.c_str(), "r");
+    if (existing && existing.size() == snapshot.length()) {
+        bool matches = true;
+        for (size_t i = 0; i < snapshot.length(); ++i)
+            if (existing.read() != static_cast<uint8_t>(snapshot.charAt(i))) { matches = false; break; }
+        existing.close();
+        if (matches) return true;
+    } else if (existing) existing.close();
+    const String temporary = String(filename.c_str()) + ".tmp";
+    File file = LittleFS.open(temporary, "w");
+    if (!file) return false;
+    const size_t written = file.write(reinterpret_cast<const uint8_t*>(snapshot.c_str()), snapshot.length());
+    file.flush(); file.close();
+    if (written != snapshot.length()) { LittleFS.remove(temporary); return false; }
+    // LittleFS rename replaces the old file atomically after the complete write.
+    return LittleFS.rename(temporary.c_str(), filename.c_str());
+}
+
+bool ConfigManager::save() {
+    JsonDocument document;
+    fillSettings(document);
+    String snapshot;
+    if (document.overflowed() || serializeJson(document, snapshot) != measureJson(document)) return false;
+    const String previous = secure.get("settings", "");
+    if (snapshot != previous) {
+        document["settings_generation"] = _generation + 1;
+        snapshot = "";
+        if (serializeJson(document, snapshot) != measureJson(document)) return false;
+    }
+    const SecureStorage::Entry updates[] = {
+        {"wifi_ssid", ssid.c_str()}, {"wifi_password", password.c_str()}, {"settings", snapshot.c_str()}
+    };
+    if (!secure.putMany(updates, 3)) {
+        Logger::error("Settings commit failed; previous journal was kept", "ConfigManager");
         return false;
     }
-
-    file.close();
-    Logger::info("Configuration saved", "ConfigManager");
-
+    _generation = document["settings_generation"] | _generation;
+    _snapshotReady = true;
+    _filePending = !persistFile(snapshot);
+    if (_filePending) Logger::warn("Settings saved in journal; config file will be restored after recovery", "ConfigManager");
     return true;
 }
+
+bool ConfigManager::backupForFilesystemUpdate() { return save() && _snapshotReady; }

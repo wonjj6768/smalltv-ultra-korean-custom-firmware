@@ -40,6 +40,7 @@
 #include "runtime/Timing.h"
 
 static Gif* g_gif = nullptr;
+static bool g_updateActive = false;
 
 extern ConfigManager configManager;
 extern WeatherClient* weatherClient;
@@ -2127,6 +2128,7 @@ auto DisplayManager::drawStartup(String currentIP) -> void {
 }
 
 auto DisplayManager::drawClock() -> void {
+    if (g_updateActive) return;
     if (!configManager.isClockEnabled() && !configManager.isWeatherEnabled()) {
         return;
     }
@@ -2268,6 +2270,7 @@ auto DisplayManager::stopGif() -> bool {
  * @return void
  */
 auto DisplayManager::update() -> void {
+    if (g_updateActive) return;
     const unsigned long nowMs = millis();
     if (Timing::due(nowMs, g_nextBrightnessScheduleCheckMs)) {
         DisplayManager::applyConfiguredBrightness();
@@ -2291,6 +2294,18 @@ auto DisplayManager::update() -> void {
     }
 
     lcdDrawClockInner();
+}
+
+void DisplayManager::setUpdateActive(bool active) {
+    if (g_updateActive == active) return;
+    g_updateActive = active;
+    if (active) {
+        if (g_gif) g_gif->stop();
+        lcdDestroyIndexedCanvas(g_clockTimeCanvas);
+        lcdDestroyIndexedCanvas(g_clockSecondsCanvas);
+    } else lcdEnsureClockTimeCanvas();
+    lcdResetClockLayoutCache();
+    DisplayManager::pauseClock(0);
 }
 
 /**

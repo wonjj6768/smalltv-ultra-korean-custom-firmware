@@ -8,7 +8,8 @@
     <link rel="stylesheet" href="./css/style.css?v=20260602e" />
     <script src="./js/alpinejs.min.js?v=20260602e" defer></script>
     <script src="./js/utils.js?v=20260602e"></script>
-    <script src="./js/otaUploadHandler.js?v=20260602e"></script>
+    <script src="./js/otaIntegrity.js?v=20261111"></script>
+    <script src="./js/otaUploadHandler.js?v=20261111"></script>
     <script src="./js/main.js?v=20260602e"></script>
   </head>
   <body>
@@ -19,7 +20,8 @@
         <div class="page-hero">
           <p class="eyebrow">Update</p>
           <h2>Firmware / LittleFS</h2>
-          <p>Check GitHub releases, then apply firmware and LittleFS manually.</p>
+          <p>Check GitHub releases, apply firmware, wait for restart, then apply LittleFS.</p>
+          <p><a href="/legacyupdate">Open built-in updater and filesystem recovery</a></p>
           <p class="notice-text">
             Unofficial firmware. Update at your own risk. Use only with
             SmallTV-Ultra. Updates can fail and may require serial recovery.<br />
@@ -72,7 +74,7 @@
             <button
               type="button"
               @click="checkLatestRelease()"
-              x-bind:disabled="checking || uploading || downloading"
+              x-bind:disabled="checking || uploading || downloading || rebooting || cancelling"
             >
               Check Update
             </button>
@@ -80,15 +82,16 @@
               type="button"
               class="primary"
               @click="applyReleaseAsset('firmware')"
-              x-bind:disabled="uploading || downloading || !latestAssets.firmware"
+              x-bind:disabled="uploading || downloading || rebooting || cancelling || personalBuild || !latestAssets.firmware"
             >
               Apply Firmware
             </button>
+            <p x-show="personalBuild">Personal Wi-Fi build: upload your personal firmware file below. LittleFS can use the shared release image.</p>
             <button
               type="button"
               class="primary"
               @click="applyReleaseAsset('fs')"
-              x-bind:disabled="uploading || downloading || !latestAssets.fs"
+              x-bind:disabled="uploading || downloading || rebooting || cancelling || !latestAssets.fs"
             >
               Apply LittleFS
             </button>
@@ -115,14 +118,14 @@
               type="file"
               x-ref="fileInput"
               required
-              accept=".bin"
-              x-bind:disabled="uploading || downloading"
+              accept=".bin,.gz"
+              x-bind:disabled="uploading || downloading || rebooting || cancelling"
             />
-            <select x-model="uploadType" x-bind:disabled="uploading || downloading">
+            <select x-model="uploadType" x-bind:disabled="uploading || downloading || rebooting || cancelling">
               <option value="firmware">Firmware</option>
               <option value="fs">LittleFS (html/js/css/config)</option>
             </select>
-            <button type="submit" x-bind:disabled="uploading || downloading">Upload</button>
+            <button type="submit" x-bind:disabled="uploading || downloading || rebooting || cancelling">Upload</button>
           </form>
           <template x-if="uploading">
             <div class="upload-progress">
@@ -131,7 +134,7 @@
               <div class="upload-progress-row">
                 <div><strong x-text="progress + '%'"></strong></div>
                 <div x-text="etaText"></div>
-                <button @click="cancelUpload" type="button">Cancel</button>
+                <button @click="cancelUpload" type="button" x-bind:disabled="cancelling || rebooting">Cancel</button>
               </div>
             </div>
           </template>

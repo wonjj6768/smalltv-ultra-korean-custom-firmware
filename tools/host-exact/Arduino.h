@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <cctype>
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
@@ -42,7 +43,28 @@ class String {
     auto data() const -> const char* { return value_.data(); }
     auto length() const -> unsigned int { return static_cast<unsigned int>(value_.size()); }
     auto isEmpty() const -> bool { return value_.empty(); }
-    auto reserve(unsigned int size) -> void { value_.reserve(size); }
+    auto reserve(unsigned int size) -> bool { value_.reserve(size); return true; }
+    auto concat(const char* value) -> bool { value_ += value ? value : ""; return true; }
+    auto trim() -> void {
+        const auto first = value_.find_first_not_of(" \t\r\n");
+        if (first == std::string::npos) { value_.clear(); return; }
+        value_ = value_.substr(first, value_.find_last_not_of(" \t\r\n") - first + 1);
+    }
+    auto replace(const char* from, const char* to) -> void {
+        const std::string needle(from), replacement(to);
+        if (needle.empty()) return;
+        size_t offset = 0;
+        while ((offset = value_.find(needle, offset)) != std::string::npos) {
+            value_.replace(offset, needle.size(), replacement); offset += replacement.size();
+        }
+    }
+    auto indexOf(char value, unsigned int from = 0) const -> int {
+        const auto found = value_.find(value, from); return found == std::string::npos ? -1 : static_cast<int>(found);
+    }
+    auto indexOf(const char* value, unsigned int from = 0) const -> int {
+        const auto found = value_.find(value, from); return found == std::string::npos ? -1 : static_cast<int>(found);
+    }
+    auto toLowerCase() -> void { for (char& c : value_) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c))); }
     auto charAt(unsigned int index) const -> char { return index < value_.size() ? value_[index] : '\0'; }
     auto endsWith(const char* suffix) const -> bool {
         if (suffix == nullptr) {

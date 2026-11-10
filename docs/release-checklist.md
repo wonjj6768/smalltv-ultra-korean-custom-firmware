@@ -7,6 +7,7 @@ GitHub 공개 릴리즈를 만들기 전 확인용 문서입니다. 설치 설�
 - 작업트리가 깨끗한지 확인합니다.
 - README 미리보기 이미지가 현재 화면과 맞는지 확인합니다.
 - 개인 기상청 API 키가 커밋되지 않았는지 확인합니다.
+- 공개 릴리즈에는 기본 `esp12e` 이미지만 사용하며 개인용 Wi-Fi 프로필·비밀번호를 포함하지 않습니다.
 - 디스플레이, 웹 UI, 업데이트 경로를 실제 기기에서 한 번 확인합니다.
 - `tools/run-tests.py`와 `tools/run-tests.py --display-only`를 통과시키고 [장기 운전 검증](stability-validation.md)의 실기기 미검증 항목을 릴리즈 설명에 명시합니다.
 - LittleFS가 비어 있거나 마운트되지 않은 상태에서 `/legacyupdate` 복구 페이지가 열리는지 확인합니다.
@@ -63,6 +64,7 @@ git push origin refs/tags/vYYYY.MM.DD
 - `bridge-firmware.bin`
 - `firmware.bin`
 - `littlefs.bin`
+- `littlefs.bin.gz`
 - `SHA256SUMS.txt`
 
 ## 6. 릴리즈 검증

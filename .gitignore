@@ -39,10 +39,12 @@ idf.py*
 
 .pio/
 .tools/
+.private/
 .work/
 outputs/
 data/web/**/*.gz
 include/project_version.h
+include/generated/
 .vscode/
 config.json
 data/config.json

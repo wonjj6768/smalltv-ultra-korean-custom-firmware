@@ -382,6 +382,19 @@ int main(int argc, char** argv) {
     g_simMs += 2000;
     DisplayManager::update();
     assertFrame(surface->checksum() != frame, "pause must expire after millis rollover");
+    for (int attempt = 0; attempt < 20; ++attempt) {
+        DisplayManager::setUpdateActive(true);
+        DisplayManager::clearScreen();
+        DisplayManager::drawLoadingBar(0.5F);
+        frame = surface->checksum();
+        ++g_hostNow; g_simMs += 1000;
+        DisplayManager::drawClock(); DisplayManager::update();
+        assertFrame(surface->checksum() == frame, "OTA must suppress clock/GIF drawing");
+        DisplayManager::setUpdateActive(false);
+        DisplayManager::update();
+        assertFrame(surface->checksum() != frame, "cancelled OTA must restore the clock");
+    }
+    std::cout << "PASS production display OTA suppression/resume (20 cycles)\n";
     std::cout << "PASS production display 25-day/pause/rollover framebuffer checks\n";
 #endif
     if (surface == nullptr || !surface->saveBMP(outputPath)) {

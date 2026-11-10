@@ -39,21 +39,21 @@ jobs:
         run: |
           pip install platformio==6.2.0
 
-      - name: Run deterministic firmware regression tests
-        run: python tools/run-tests.py
-
       - name: Build firmware
         run: |
           pio run
           mkdir -p artifacts/release
           cp .pio/build/esp12e/firmware.bin artifacts/release/firmware.bin
 
+      - name: Run deterministic firmware regression tests
+        run: python tools/run-tests.py
+
       - name: Build filesystem for SmallTV-Ultra
         run: |
-          cp data/config.example data/config.json
           pio run --target buildfs
           mkdir -p artifacts/release
           cp .pio/build/esp12e/littlefs.bin artifacts/release/littlefs.bin
+          python -c "from pathlib import Path; import gzip; p = Path('artifacts/release/littlefs.bin'); p.with_suffix('.bin.gz').write_bytes(gzip.compress(p.read_bytes(), compresslevel=9, mtime=0))"
 
       - name: Test production display timers and framebuffer
         run: python tools/run-tests.py --display-only
@@ -68,11 +68,15 @@ jobs:
         run: |
           test -f artifacts/release/firmware.bin
           test -f artifacts/release/littlefs.bin
+          test -f artifacts/release/littlefs.bin.gz
           test -f artifacts/release/bridge-firmware.bin
           (
             cd artifacts/release
-            sha256sum firmware.bin littlefs.bin bridge-firmware.bin > SHA256SUMS.txt
+            sha256sum firmware.bin littlefs.bin littlefs.bin.gz bridge-firmware.bin > SHA256SUMS.txt
           )
+
+      - name: Verify final images and embedded recovery
+        run: python tools/verify_artifacts.py --directory artifacts/release
 
       - name: Upload release artifacts
         uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7
@@ -81,6 +85,7 @@ jobs:
           path: |
             artifacts/release/firmware.bin
             artifacts/release/littlefs.bin
+            artifacts/release/littlefs.bin.gz
             artifacts/release/bridge-firmware.bin
             artifacts/release/SHA256SUMS.txt
           include-hidden-files: true
@@ -91,8 +96,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           if gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            gh release upload "$GITHUB_REF_NAME" artifacts/release/firmware.bin artifacts/release/littlefs.bin artifacts/release/bridge-firmware.bin artifacts/release/SHA256SUMS.txt --repo "$GITHUB_REPOSITORY" --clobber
+            gh release upload "$GITHUB_REF_NAME" artifacts/release/firmware.bin artifacts/release/littlefs.bin artifacts/release/littlefs.bin.gz artifacts/release/bridge-firmware.bin artifacts/release/SHA256SUMS.txt --repo "$GITHUB_REPOSITORY" --clobber
           else
-            gh release create "$GITHUB_REF_NAME" artifacts/release/firmware.bin artifacts/release/littlefs.bin artifacts/release/bridge-firmware.bin artifacts/release/SHA256SUMS.txt --repo "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" --notes "SmallTV-Ultra Korean Custom Firmware $GITHUB_REF_NAME"
+            gh release create "$GITHUB_REF_NAME" artifacts/release/firmware.bin artifacts/release/littlefs.bin artifacts/release/littlefs.bin.gz artifacts/release/bridge-firmware.bin artifacts/release/SHA256SUMS.txt --repo "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" --notes "SmallTV-Ultra Korean Custom Firmware $GITHUB_REF_NAME"
           fi
 

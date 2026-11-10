@@ -3,6 +3,7 @@
 #include <ESP8266WiFi.h>
 #include <Logger.h>
 #include <algorithm>
+#include <user_interface.h>
 #include "runtime/SystemHealth.h"
 #include "runtime/Uptime.h"
 
@@ -34,4 +35,5 @@ uint64_t uptimeSeconds() { return uptime.seconds(millis()); }
 uint32_t minimumHeap() { return minHeap; }
 uint32_t minimumBlock() { return minBlock; }
 uint32_t longestServiceMs() { return maxService; }
+uint32_t bootId() { static const uint32_t id = os_random() | 1U; return id; }
 }  // namespace SystemHealth

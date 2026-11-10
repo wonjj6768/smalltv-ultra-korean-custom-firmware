@@ -18,257 +18,147 @@
  */
 
 #include <array>
-#include <EEPROM.h>
+#include <memory>
+#include <new>
 #include <Logger.h>
 #include <ESP8266WiFi.h>
+#include <flash_hal.h>
 #include <user_interface.h>
 #include <BearSSLHelpers.h>
-
 #include "config/SecureStorage.h"
+#include "config/JournalStore.h"
 
-static const std::array<uint8_t, 4> NVS_MAGIC = {{'N', 'V', 'S', '1'}};
-static constexpr uint8_t LEN_SHIFT = 8;
-static constexpr uint8_t LEN_HIGH_IDX = 4;
-static constexpr uint8_t LEN_LOW_IDX = 5;
-static constexpr uint8_t LEN_MASK = 0xFF;
-static constexpr size_t KEY_LEN = 32;
+namespace {
+String kvSalt;
+std::array<uint8_t, 32> cachedKey{};
+bool keyReady = false;
 
-static String kvSalt;
-
-/**
- * @brief Set the public salt used in key derivation
- *
- * @param salt The public salt string
- */
-void SecureStorage::setSalt(const String& salt) { kvSalt = salt; }
-
-/**
- * @brief Derive the obfuscation key from device-unique parameters and public salt
- *
- * @param out32 Output buffer for the 32-byte derived key
- *
- * @returns void
- */
-static void deriveKey(uint8_t* out32) {
-    String mac = WiFi.macAddress();
-    uint32_t chip = system_get_chip_id();
-
-    String input = mac + String(chip) + kvSalt;
-
-    br_sha256_context ctx;
-    br_sha256_init(&ctx);
-    br_sha256_update(&ctx, (const unsigned char*)input.c_str(), input.length());
-    br_sha256_out(&ctx, out32);
+uint32_t primaryAddress() { return EEPROM_start - 0x40200000UL; }
+uint32_t mirrorAddress() { return primaryAddress() - FLASH_SECTOR_SIZE; }
+bool validLayout() {
+    return primaryAddress() >= FLASH_SECTOR_SIZE && mirrorAddress() >= FS_PHYS_ADDR + FS_PHYS_SIZE &&
+           primaryAddress() + FLASH_SECTOR_SIZE <= ESP.getFlashChipRealSize();
 }
+class NativeFlash : public SettingsJournal::Flash {
+    static bool allowed(uint32_t address, size_t length) {
+        if (!validLayout() || !length || length > FLASH_SECTOR_SIZE) return false;
+        for (const uint32_t base : {primaryAddress(), mirrorAddress()})
+            if (address >= base && address - base <= FLASH_SECTOR_SIZE - length) return true;
+        return false;
+    }
+   public:
+    bool read(uint32_t address, void* data, size_t length) override {
+        return allowed(address, length) && ESP.flashRead(address, static_cast<uint32_t*>(data), length);
+    }
+    bool erase(uint32_t address) override {
+        return (address == primaryAddress() || address == mirrorAddress()) && validLayout() &&
+               ESP.flashEraseSector(address / FLASH_SECTOR_SIZE);
+    }
+    bool write(uint32_t address, const void* data, size_t length) override {
+        return allowed(address, length) && ESP.flashWrite(address, static_cast<const uint32_t*>(data), length);
+    }
+};
+NativeFlash& nativeFlash() { static NativeFlash flash; return flash; }
+SettingsJournal::Store journal() { return {nativeFlash(), primaryAddress(), mirrorAddress()}; }
+void deriveKey() {
+    if (keyReady) return;
+    const String input = WiFi.macAddress() + String(system_get_chip_id()) + kvSalt;
+    br_sha256_context context;
+    br_sha256_init(&context);
+    br_sha256_update(&context, input.c_str(), input.length());
+    br_sha256_out(&context, cachedKey.data());
+    keyReady = true;
+}
+}  // namespace
 
+void SecureStorage::setSalt(const String& salt) { kvSalt = salt; keyReady = false; }
 SecureStorage::SecureStorage(size_t eepromSize) : _eepromSize(eepromSize), _doc() {}
 
-/**
- * @brief Initialize the EEPROM-backed NVS and load any existing data
- *
- *
- * @return true on success false on failure
- */
-auto SecureStorage::begin() -> bool {
-    Logger::info("EEPROM init start", "SecureStorage");
-
-    EEPROM.begin(static_cast<int>(_eepromSize));
-
-    if (!loadToMemory()) {
-        Logger::warn("No existing NVS data found, using empty in-memory storage", "SecureStorage");
-        _doc.clear();
+bool SecureStorage::begin() {
+    if (_ready) return true;
+    if (!validLayout() || _eepromSize < 7 || _eepromSize > SettingsJournal::Store::DATA_SIZE) {
+        Logger::error("No safe settings journal region for this flash layout", "SecureStorage");
+        return false;
     }
-
+    if (!loadToMemory()) _doc.clear();
     _ready = true;
-
     return true;
 }
 
-/**
- * @brief Load existing NVS data from EEPROM into the in-memory JSON document
- *
- * The EEPROM layout is:
- *
- * - bytes 0..3: magic ('N','V','S','x'), x represents version
- *
- * - bytes 4..5: payload length (big-endian)
- *
- * - bytes 6..(6+len-1): JSON payload
- *
- * @return true on success false on failure
- */
-auto const SecureStorage::loadToMemory() -> bool {
-    // 2 bytes length + 4 bytes magic
-    const size_t headerSize = 6;
-
-    if (_eepromSize <= headerSize) {
-        return false;
-    }
-
-    for (size_t i = 0; i < 4; ++i) {
-        if (EEPROM.read((int)i) != NVS_MAGIC[i]) {
-            Logger::warn("NVS magic not found in EEPROM", "SecureStorage");
-
-            return false;
-        }
-    }
-
-    uint16_t len = (static_cast<uint16_t>(EEPROM.read(LEN_HIGH_IDX)) << LEN_SHIFT) |
-                   static_cast<uint16_t>(EEPROM.read(LEN_LOW_IDX));
-    size_t payloadMax = _eepromSize - headerSize;
-
-    if (len == 0 || len > payloadMax) {
-        Logger::warn("Invalid NVS length in EEPROM", "SecureStorage");
-
-        return false;
-    }
-
-    char* buf = new char[len + 1];
-    for (uint16_t i = 0; i < len; ++i) {
-        buf[i] = static_cast<char>(EEPROM.read(static_cast<int>(headerSize + i)));
-    }
-
-    buf[len] = '\0';
-
-    // De-obfuscate using derived key
-    std::array<uint8_t, KEY_LEN> key;
-    deriveKey(key.data());
-    for (uint16_t i = 0; i < len; ++i) {
-        buf[i] ^= key[static_cast<size_t>(i) % KEY_LEN];
-    }
-
-    DeserializationError err = deserializeJson(_doc, buf);
-
-    if (err) {
-        Logger::warn(String("Failed to parse NVS JSON: " + String(err.c_str())).c_str(), "SecureStorage");
-        _doc.clear();
-
-        delete[] buf;
-
-        return false;
-    }
-
-    delete[] buf;
-
-    Logger::info("NVS data loaded from EEPROM", "SecureStorage");
-
+bool SecureStorage::loadToMemory() {
+    std::unique_ptr<uint8_t[]> bytes(new (std::nothrow) uint8_t[SettingsJournal::Store::MAX_PAYLOAD]);
+    if (!bytes) return false;
+    size_t length = 0;
+    if (!journal().load(bytes.get(), _eepromSize - 6, length)) return false;
+    deriveKey();
+    for (size_t i = 0; i < length; ++i) bytes[i] ^= cachedKey[i % cachedKey.size()];
+    const auto error = deserializeJson(_doc, bytes.get(), length);
+    if (error || !_doc.is<JsonObject>()) { _doc.clear(); return false; }
     return true;
 }
 
-/**
- * @brief Flush the in-memory JSON document to EEPROM
- *
- * @return true on success false on failure
- */
-auto const SecureStorage::flushToEEPROM() -> bool {
-    const size_t headerSize = 6;
-    size_t payloadMax = _eepromSize - headerSize;
-
-    String out;
-    out.reserve(static_cast<int>(payloadMax));
-    size_t written = serializeJson(_doc, out);
-
-    if (written == 0 || written > payloadMax) {
-        Logger::error("Serialized NVS too large for EEPROM", "SecureStorage");
-
+bool SecureStorage::flushDocument(const JsonDocument& document) {
+    if (document.overflowed()) return false;
+    const size_t expected = measureJson(document);
+    if (!expected || expected > _eepromSize - 6) {
+        Logger::error("Settings exceed journal capacity; previous record was kept", "SecureStorage");
         return false;
     }
+    String serialized;
+    if (!serialized.reserve(expected) || serializeJson(document, serialized) != expected) return false;
+    const size_t aligned = (expected + 3) & ~size_t(3);
+    std::unique_ptr<uint32_t[]> storage(new (std::nothrow) uint32_t[aligned / 4]);
+    if (!storage) return false;
+    auto* bytes = reinterpret_cast<uint8_t*>(storage.get());
+    deriveKey();
+    for (size_t i = 0; i < expected; ++i) bytes[i] = serialized.charAt(i) ^ cachedKey[i % cachedKey.size()];
+    return journal().save(bytes, expected);
+}
 
-    for (size_t i = 0; i < 4; ++i) {
-        EEPROM.write(static_cast<int>(i), NVS_MAGIC[i]);
+bool SecureStorage::putMany(const Entry* entries, size_t count) {
+    if ((!_ready && !begin()) || !entries || !count) return false;
+    bool changed = false;
+    for (size_t i = 0; i < count; ++i) {
+        if (!entries[i].key || !entries[i].value) return false;
+        const char* existing = _doc[entries[i].key] | static_cast<const char*>(nullptr);
+        changed |= !existing || strcmp(existing, entries[i].value) != 0;
     }
-
-    auto len = static_cast<uint16_t>(written);
-    EEPROM.write(LEN_HIGH_IDX, static_cast<uint8_t>((len >> LEN_SHIFT) & LEN_MASK));
-    EEPROM.write(LEN_LOW_IDX, static_cast<uint8_t>(len & LEN_MASK));
-
-    // Obfuscate using derived key
-    std::array<uint8_t, KEY_LEN> key;
-    deriveKey(key.data());
-    for (uint16_t i = 0; i < len; ++i) {
-        uint8_t obfuscatedString = out.charAt(i) ^ key[static_cast<size_t>(i) % KEY_LEN];
-        EEPROM.write(static_cast<int>(headerSize + i), obfuscatedString);
-    }
-
-    if (!EEPROM.commit()) {
-        Logger::error("EEPROM commit failed", "SecureStorage");
-
-        return false;
-    }
-
-    Logger::info(("NVS commit success size " + String(written)).c_str(), "SecureStorage");
-
+    if (!changed) return true;
+    JsonDocument pending(_doc);
+    if (pending.overflowed()) return false;
+    for (size_t i = 0; i < count; ++i)
+        if (!pending[entries[i].key].set(entries[i].value)) return false;
+    if (!flushDocument(pending)) return false;
+    _doc = std::move(pending);
     return true;
 }
 
-/**
- * @brief Store a key/value pair in the secure NVS
- *
- * @param key The key to set
- * @param value The string value to store
- * @return true on success false otherwise
- */
-auto SecureStorage::put(const char* key, const char* value) -> bool {
-    if (!_ready) {
-        if (!begin()) {
-            Logger::error("SecureStorage not initialized", "SecureStorage");
-            return false;
-        };
-    }
-
-    _doc[key] = value;
-
-    return flushToEEPROM();
+bool SecureStorage::put(const char* key, const char* value) {
+    const Entry entry{key, value};
+    return putMany(&entry, 1);
 }
 
-/**
- * @brief Remove a key from the NVS store
- *
- * @param key The key to remove
- *
- * @return true on success false otherwise
- */
-auto SecureStorage::remove(const char* key) -> bool {
-    if (!_ready) {
-        if (!begin()) {
-            return false;
-        }
-    }
-
-    _doc.remove(key);
-
-    return flushToEEPROM();
+bool SecureStorage::remove(const char* key) {
+    if ((!_ready && !begin()) || !key) return false;
+    if (_doc[key].isNull()) return true;
+    JsonDocument pending(_doc);
+    if (pending.overflowed()) return false;
+    pending.remove(key);
+    if (!flushDocument(pending)) return false;
+    _doc = std::move(pending);
+    return true;
 }
 
-auto SecureStorage::clear() -> bool {
-    if (!_ready) {
-        _ready = true;
-    }
-
+bool SecureStorage::clear() {
+    if (!_ready && !begin()) return false;
+    JsonDocument empty;
+    empty.to<JsonObject>();
+    if (!flushDocument(empty)) return false;
     _doc.clear();
-    return flushToEEPROM();
+    return true;
 }
 
-/**
- * @brief Retrieve a string value from NVS
- *
- * @param key The key to read
- * @param defaultValue Value to return if key missing (optional)
- *
- * @return String containing the stored value or default
- */
-auto SecureStorage::get(const char* key, const char* defaultValue) -> String {
-    if (!_ready) {
-        if (!begin()) {
-            return defaultValue != nullptr ? String(defaultValue) : String();
-        }
-    }
-
-    if (_doc[key].isNull()) {
-        return defaultValue != nullptr ? String(defaultValue) : String();
-    }
-
-    const char* valuePtr = _doc[key];
-
-    return valuePtr != nullptr ? String(valuePtr) : (defaultValue != nullptr ? String(defaultValue) : String());
+String SecureStorage::get(const char* key, const char* fallback) {
+    if (!_ready && !begin()) return fallback ? fallback : "";
+    return _doc[key] | (fallback ? fallback : "");
 }

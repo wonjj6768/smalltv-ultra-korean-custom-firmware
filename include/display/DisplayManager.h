@@ -39,6 +39,7 @@ class DisplayManager {
     static void setBrightness(uint8_t brightnessPercent);
     static void applyConfiguredBrightness();
     static void setUpdateAvailable(bool available);
+    static void setUpdateActive(bool active);
     static Arduino_GFX* getGfx();
     static void drawStartup(String currentIP);
     static void drawClock();

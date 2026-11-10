@@ -7,6 +7,7 @@ function wifiHandler() {
     statusMsg: "",
     showPassword: false,
     connecting: false,
+    fixed: false,
 
     async scan() {
       this.scanning = true;
@@ -27,7 +28,7 @@ function wifiHandler() {
                   : rssi > -70
                     ? "▮▮▯▯"
                     : "▮▯▯▯";
-            const secured = !!n.enc && n.enc !== 0;
+            const secured = ![0, 7].includes(Number(n.enc));
             return {
               ssid: n.ssid || "",
               rssi,
@@ -45,6 +46,7 @@ function wifiHandler() {
     },
 
     selectNetwork(net) {
+      if (this.fixed) return;
       this.ssid = net.ssid;
       // Require the user to provide the password explicitly
       this.password = "";
@@ -57,6 +59,7 @@ function wifiHandler() {
     },
 
     async quickConnect(net) {
+      if (this.fixed) return;
       this.selectNetwork(net);
       if (!net.secured) {
         // try connect without password
@@ -67,6 +70,7 @@ function wifiHandler() {
     },
 
     async connect() {
+      if (this.fixed) { this.statusMsg = "Wi-Fi is fixed in this personal firmware"; return; }
       this.statusMsg = "Connecting...";
       this.connecting = true;
       try {
@@ -89,6 +93,7 @@ function wifiHandler() {
     },
 
     async forget() {
+      if (this.fixed) return;
       this.ssid = "";
       this.password = "";
       this.statusMsg = "Cleared";
@@ -98,6 +103,8 @@ function wifiHandler() {
       try {
         const res = await apiFetch("/api/v1/wifi/status");
         const j = await res.json();
+        this.fixed = !!j.fixed;
+        if (this.fixed) { this.ssid = j.fixedSsid || j.ssid || ""; this.statusMsg = "Fixed Wi-Fi: " + this.ssid; }
         if (j.connected) {
           this.statusMsg = `Connected: ${j.ssid} ${j.ip}`;
           this.ssid = j.ssid || this.ssid;
