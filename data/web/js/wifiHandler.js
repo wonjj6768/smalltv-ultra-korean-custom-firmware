@@ -80,7 +80,7 @@ function wifiHandler() {
           body: JSON.stringify({ ssid: this.ssid, password: this.password }),
         });
         const j = await res.json();
-        if (j.status === "connected") {
+        if (res.ok && j.status === "connected" && j.settingsSaved !== false) {
           this.statusMsg = "Connected: " + (j.ip || "");
           this.password = "";
         } else {

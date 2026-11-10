@@ -76,7 +76,9 @@ jobs:
           )
 
       - name: Verify final images and embedded recovery
-        run: python tools/verify_artifacts.py --directory artifacts/release
+        run: |
+          python tools/verify_artifacts.py --directory artifacts/release
+          node tests/built-images.test.cjs artifacts/release
 
       - name: Upload release artifacts
         uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7

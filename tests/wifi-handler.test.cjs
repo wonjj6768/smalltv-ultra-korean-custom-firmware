@@ -4,12 +4,12 @@ const vm = require('node:vm');
 const path = require('node:path');
 
 (async () => {
-  let response, failure = false; const calls = [];
+  let response, failure = false, ok = true; const calls = [];
   const context = vm.createContext({
     setTimeout: fn => fn(), document: { getElementById: () => null },
     apiFetch: async (url, options) => {
       calls.push({ url, options }); if (failure) throw new Error('offline');
-      return { ok: true, json: async () => response };
+      return { ok, json: async () => response };
     },
   });
   vm.runInContext(fs.readFileSync(path.join(__dirname, '../data/web/js/wifiHandler.js'), 'utf8'), context);
@@ -31,6 +31,8 @@ const path = require('node:path');
   assert.match(h.statusMsg, /Connected/); assert.equal(h.password, '');
   response = { status: 'error', message: 'save failed' }; h.password = 'retry';
   await h.connect(); assert.match(h.statusMsg, /save failed/); assert.equal(h.password, 'retry');
+  ok = false; response = { status: 'connected', message: 'save failed', settingsSaved: false };
+  await h.connect(); assert.match(h.statusMsg, /save failed/); assert.equal(h.password, 'retry'); ok = true;
   failure = true; await h.connect(); assert.equal(h.connecting, false); assert.equal(h.statusMsg, 'Request failed');
   await h.scan(); assert.equal(h.scanning, false); assert.equal(h.networks.length, 0);
   failure = false; response = { fixed: true, fixedSsid: 'fixed-router', connected: false };

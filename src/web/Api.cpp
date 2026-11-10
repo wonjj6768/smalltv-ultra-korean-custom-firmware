@@ -686,6 +686,10 @@ void handleSystemVersion(Webserver* webserver) {
 void handleSystemHealth(Webserver* webserver) {
     if (!requireBearerToken(webserver)) return;
     JsonDocument doc;
+    const time_t now = time(nullptr);
+    doc["unix_time"] = static_cast<int64_t>(now);
+    doc["clock_valid"] = now > 1600000000;
+    doc["timezone_offset_minutes"] = configManager.getTimezoneOffsetMinutes();
     doc["uptime_seconds"] = SystemHealth::uptimeSeconds();
     doc["boot_id"] = SystemHealth::bootId();
     doc["filesystem_ready"] = g_filesystemReady;
@@ -708,10 +712,15 @@ void handleSystemHealth(Webserver* webserver) {
     if (weatherClient != nullptr) {
         doc["weather_successes"] = weatherClient->successfulRefreshes();
         doc["weather_failures"] = weatherClient->failedRefreshes();
+        const auto& weather = weatherClient->getSnapshot();
+        doc["weather_last_updated"] = weather.lastUpdated;
+        doc["weather_today_high_date"] = weather.todayHighDate;
+        if (weather.hasTodayHighTemperature) doc["weather_today_high_temperature"] = weather.todayHighTemperature;
     }
     String json;
     serializeJson(doc, json);
     setCorsHeaders(webserver);
+    webserver->raw().sendHeader("Cache-Control", "no-store");
     webserver->raw().send(HTTP_CODE_OK, "application/json", json);
 }
 
@@ -2033,10 +2042,17 @@ void handleWifiConnect(Webserver* webserver) {
     resp["status"] = connectOk ? "connected" : "error";
     resp["ssid"] = ssid;
 
+    bool saved = false;
     if (connectOk) {
         resp["ip"] = wifiManager->getIP().toString();
         configManager.setWiFi(ssid, password);
-        configManager.save();
+        saved = configManager.save();
+        resp["settingsSaved"] = saved;
+        if (!saved) {
+            resp["status"] = "error";
+            resp["connected"] = true;
+            resp["message"] = "Connected, but Wi-Fi settings could not be saved. Retry before reboot.";
+        }
     }
 
     if (!connectOk) {
@@ -2047,7 +2063,7 @@ void handleWifiConnect(Webserver* webserver) {
     serializeJson(resp, jsonOut);
 
     setCorsHeaders(webserver);
-    webserver->raw().send(HTTP_CODE_OK, "application/json", jsonOut);
+    webserver->raw().send(connectOk && !saved ? HTTP_CODE_INTERNAL_ERROR : HTTP_CODE_OK, "application/json", jsonOut);
 }
 
 /**

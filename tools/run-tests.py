@@ -5,6 +5,7 @@ import argparse
 import os
 import shutil
 import subprocess
+import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 BUILD = ROOT / '.work' / 'tests'
@@ -55,6 +56,7 @@ def main():
         subprocess.run([str(executable)], cwd=ROOT, check=True)
     for script in ('ntp-handler', 'ota-integrity', 'ota-handler', 'wifi-handler'):
         subprocess.run(['node', f'tests/{script}.test.cjs'], cwd=ROOT, check=True)
+    subprocess.run([sys.executable, 'tests/device-soak.test.py'], cwd=ROOT, check=True, stderr=subprocess.STDOUT)
     json_headers = ROOT / '.pio/libdeps/esp12e/ArduinoJson/src'
     if json_headers.is_dir():
         for name in ('ConfigTests', 'KmaValidationTests'):

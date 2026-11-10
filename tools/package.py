@@ -57,6 +57,7 @@ def main():
     elf_checksum = hashlib.sha256((OUTPUT / 'debug/firmware.elf').read_bytes()).hexdigest()
     (OUTPUT / 'debug/SHA256SUMS.txt').write_text(f'{elf_checksum}  firmware.elf\n', encoding='ascii')
     verify(OUTPUT, args.personal)
+    subprocess.run(['node', 'tests/built-images.test.cjs', str(OUTPUT)], cwd=ROOT, check=True)
     shutil.copyfile(ROOT / 'docs/stability-validation.md', OUTPUT / 'validation.md')
     profile = json.loads((ROOT / '.private/wifi.json').read_text(encoding='utf-8-sig')) if args.personal else {}
     profile_note = f'개인용 고정 Wi-Fi 빌드 / SSID: {profile["ssid"]}\n' if args.personal else '일반 Wi-Fi 설정 빌드\n'
