@@ -144,6 +144,94 @@ static std::string weatherResponse(const std::string& request) {
     return http(envelope(items));
 }
 
+static void skyContinuityTests() {
+    // The SKY byte occupies existing padding before time_t, including on ESP8266.
+    struct BeforeSky {
+        bool hasTemperature;
+        time_t timestamp;
+        float temperature, rain, precipitation, precipitationProbability, humidity;
+        int weatherCode;
+    };
+    static_assert(sizeof(BeforeSky) == sizeof(WeatherClient::ForecastEntry), "SKY metadata must not grow entries");
+    g_simMs = 0;
+    setUtc(utc(2026, 11, 10, 22, 35)); // 07:35 KST
+    int observationPty = 0;
+    std::string batch = item("T1H", "-2", "20261111", "0700") + ',' + item("SKY", "1", "20261111", "0700") + ',' +
+                        item("T1H", "-1", "20261111", "0800") + ',' + item("PTY", "1", "20261111", "0800") + ',' +
+                        item("SKY", "4", "20261111", "0800");
+    WiFiClient::provider = [&](const std::string& request) {
+        if (request.find("getUltraSrtNcst?") != std::string::npos)
+            return http(envelope("{\"category\":\"T1H\",\"obsrValue\":\"-2.1\"},"
+                                 "{\"category\":\"PTY\",\"obsrValue\":\"" + std::to_string(observationPty) + "\"}"));
+        if (request.find("getVilageFcst?") != std::string::npos) return http(envelope(item("TMX", "15")));
+        return http(envelope(batch));
+    };
+    const auto refresh = [](WeatherClient& weather) {
+        weather.requestRefresh();
+        for (int step = 0; step < 8; ++step) { weather.loop(); delay(250); }
+        CHECK(weather.getSnapshot().hasData);
+    };
+    WeatherClient weather; weather.begin(); refresh(weather);
+    CHECK(weather.getSnapshot().currentWeatherCode == 0);
+    CHECK(weather.getSnapshot().forecast[1].weatherCode == 61 && weather.getSnapshot().forecast[1].sky == 4);
+
+    setUtc(utc(2026, 11, 10, 22, 50));
+    batch = item("T1H", "-1", "20261111", "0800") + ',' + item("PTY", "1", "20261111", "0800") + ',' +
+            item("SKY", "4", "20261111", "0800");
+    const auto requestsBefore = WiFiClient::requests;
+    refresh(weather);
+    CHECK(weather.getSnapshot().currentWeatherCode == 0); // Keep 07:00 clear; don't project 08:00 rain.
+    CHECK(WiFiClient::requests == requestsBefore + 2); // No extra sky request or repeated daily TMX.
+
+    setUtc(utc(2026, 11, 10, 23, 50));
+    batch = item("T1H", "2", "20261111", "0900") + ',' + item("SKY", "1", "20261111", "0900");
+    refresh(weather);
+    CHECK(weather.getSnapshot().currentWeatherCode == 3); // Retain cached 08:00 sky=4.
+    observationPty = 3; refresh(weather);
+    CHECK(weather.getSnapshot().currentWeatherCode == 71); // Observed snow overrides sky.
+    observationPty = 0;
+
+    // Current-hour SKY remains useful without a current-hour forecast T1H.
+    batch = item("SKY", "1", "20261111", "0800") + ',' + item("PTY", "1", "20261111", "0800") + ',' +
+            item("T1H", "2", "20261111", "0900") + ',' + item("SKY", "4", "20261111", "0900") + ',' +
+            item("T1H", "3", "20261111", "1000") + ',' + item("SKY", "1", "20261111", "1000");
+    refresh(weather);
+    CHECK(weather.getSnapshot().currentWeatherCode == 0);
+
+    setUtc(utc(2026, 11, 11, 1, 50)); // A two-hour-old cached 10:00 sky must expire.
+    batch = item("T1H", "5", "20261111", "1100") + ',' + item("SKY", "4", "20261111", "1100");
+    refresh(weather);
+    CHECK(weather.getSnapshot().currentWeatherCode == 3);
+    setUtc(utc(2026, 11, 11, 1, 49)); // Also reject cache timestamps ahead of a corrected clock.
+    batch = item("T1H", "5", "20261111", "1100") + ',' + item("SKY", "1", "20261111", "1100") + ',' +
+            item("PTY", "1", "20261111", "1100");
+    refresh(weather);
+    CHECK(weather.getSnapshot().currentWeatherCode == 0);
+    WeatherClient coldStart; coldStart.begin(); refresh(coldStart);
+    CHECK(coldStart.getSnapshot().currentWeatherCode == 0); // Next-hour sky, not its rain prediction.
+
+    setUtc(utc(2026, 11, 11, 14, 50)); // 23:50 KST, next forecast hour is on the next date.
+    batch = item("T1H", "2", "20261112", "0000") + ',' + item("SKY", "1", "20261112", "0000");
+    WeatherClient midnight; midnight.begin(); refresh(midnight);
+    CHECK(midnight.getSnapshot().currentWeatherCode == 0);
+    setUtc(utc(2026, 11, 11, 15, 50));
+    batch = item("T1H", "2", "20261112", "0100") + ',' + item("SKY", "4", "20261112", "0100");
+    refresh(midnight);
+    CHECK(midnight.getSnapshot().currentWeatherCode == 0); // Cached 00:00 remains date-correct.
+    const int originalGrid = configManager.gridX;
+    ++configManager.gridX; midnight.configurationChanged(); refresh(midnight);
+    CHECK(midnight.getSnapshot().currentWeatherCode == 3); // Do not carry the preceding region's sky.
+    configManager.gridX = originalGrid;
+
+    for (const char* value : {"1junk", "0", "5", "NaN"}) {
+        std::array<WeatherClient::ForecastEntry, KMA_FORECAST_BUFFER_COUNT> invalid{};
+        size_t count = 0;
+        CHECK(applyKmaForecastObject(item("SKY", value).c_str(), invalid, count));
+        CHECK(invalid[0].sky == -1 && invalid[0].weatherCode == -1);
+    }
+    WiFiClient::provider = weatherResponse;
+}
+
 static void lifecycleTests() {
     g_simMs = 0;
     setUtc(utc(2026, 11, 11, 6));  // 15:00 KST
@@ -192,5 +280,5 @@ static void lifecycleTests() {
                 weather.successfulRefreshes(), highRequests, WiFiClient::maxActive);
 }
 
-static void tests() { parserTests(); httpTests(); lifecycleTests(); }
+static void tests() { parserTests(); httpTests(); skyContinuityTests(); lifecycleTests(); }
 int main() { return runTests(tests, "weather/HTTP/lifecycle"); }

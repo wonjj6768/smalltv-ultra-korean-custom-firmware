@@ -40,6 +40,7 @@ static constexpr uint16_t KMA_API_PORT = 80;
 static constexpr unsigned long DISPLAY_PUMP_INTERVAL_MS = 100UL;
 static constexpr unsigned long KMA_DNS_CACHE_TTL_MS = 6UL * 60UL * 60UL * 1000UL;
 static constexpr uint32_t KMA_DNS_TIMEOUT_MS = 3000;
+static constexpr time_t KMA_SKY_CACHE_MAX_AGE_SECONDS = 90L * 60L;
 
 static void serviceWatchdog() {
     static uint32_t lastServiceMs = 0;
@@ -259,6 +260,32 @@ static auto mapKmaWeatherCode(int sky, int pty) -> int {
     return 3;
 }
 
+static int currentSkyForHour(const std::array<WeatherClient::ForecastEntry, KMA_FORECAST_BUFFER_COUNT>& forecast,
+                            const WeatherClient::Snapshot& previous, time_t currentHour, time_t nowUtc) {
+    const auto atHour = [currentHour](const auto& entries) {
+        for (const auto& entry : entries)
+            if (entry.timestamp == currentHour && entry.sky >= 1 && entry.sky <= 4) return static_cast<int>(entry.sky);
+        return -1;
+    };
+    const int fresh = atHour(forecast);
+    if (fresh >= 0) return fresh;
+    // The batch published at HH:30 starts at HH+1. Preserve the current hour
+    // from the preceding batch instead of replacing clear skies with default cloud.
+    if (previous.lastUpdated > 0 && nowUtc >= previous.lastUpdated &&
+        nowUtc - previous.lastUpdated <= KMA_SKY_CACHE_MAX_AGE_SECONDS) {
+        const int cached = atHour(previous.forecast);
+        if (cached >= 0) return cached;
+    }
+    // Cold start after publication: use only the nearest next-hour sky, never
+    // its predicted rain/snow. Current precipitation comes from observations.
+    const WeatherClient::ForecastEntry* nearest = nullptr;
+    for (const auto& entry : forecast) {
+        if (entry.sky < 1 || entry.sky > 4 || entry.timestamp <= currentHour || entry.timestamp - currentHour > 3600) continue;
+        if (nearest == nullptr || entry.timestamp < nearest->timestamp) nearest = &entry;
+    }
+    return nearest != nullptr ? nearest->sky : -1;
+}
+
 static bool applyKmaForecastObject(const char* objectJson,
                                    std::array<WeatherClient::ForecastEntry, KMA_FORECAST_BUFFER_COUNT>& forecast,
                                    size_t& forecastCount) {
@@ -304,8 +331,14 @@ static bool applyKmaForecastObject(const char* objectJson,
         if (pty != 0) {
             entry.weatherCode = mapKmaWeatherCode(3, pty);
         }
-    } else if (strcmp(category, "SKY") == 0 && entry.weatherCode < 0) {
-        entry.weatherCode = mapKmaWeatherCode(atoi(fcstValue), 0);
+    } else if (strcmp(category, "SKY") == 0) {
+        char* end = nullptr;
+        const long sky = strtol(fcstValue, &end, 10);
+        while (isspace(static_cast<unsigned char>(*end))) ++end;
+        if (end != fcstValue && *end == '\0' && sky >= 1 && sky <= 4) {
+            entry.sky = static_cast<int8_t>(sky);
+            if (entry.weatherCode < 0) entry.weatherCode = mapKmaWeatherCode(entry.sky, 0);
+        }
     }
 
     return true;
@@ -776,13 +809,7 @@ WeatherClient::StepResult WeatherClient::fetchKmaForecastStep() {
 
     const tm nowKst = kstNowTm();
     const time_t currentHour = makeKstHourTimestamp(nowKst);
-    int currentSkyWeatherCode = -1;
-    for (const auto& entry : forecast) {
-        if (entry.hasTemperature && entry.timestamp == currentHour && entry.weatherCode >= 0) {
-            currentSkyWeatherCode = entry.weatherCode;
-            break;
-        }
-    }
+    const int currentSky = currentSkyForHour(forecast, _snapshot, currentHour, time(nullptr));
 
     _snapshot.currentTime = currentHour;
     _snapshot.currentTemperature = _pendingCurrentTemperature;
@@ -795,7 +822,7 @@ WeatherClient::StepResult WeatherClient::fetchKmaForecastStep() {
     _snapshot.currentWeatherCode =
         _pendingCurrentPty != 0
             ? mapKmaWeatherCode(3, _pendingCurrentPty)
-            : (currentSkyWeatherCode >= 0 ? currentSkyWeatherCode : mapKmaWeatherCode(3, 0));
+            : mapKmaWeatherCode(currentSky >= 0 ? currentSky : 3, 0);
     _snapshot.isRaining = _pendingCurrentRain > 0.0F || _pendingCurrentPty != 0;
     _snapshot.utcOffsetSeconds = 9L * 60L * 60L;
     _snapshot.timezone = "Asia/Seoul";
@@ -804,6 +831,7 @@ WeatherClient::StepResult WeatherClient::fetchKmaForecastStep() {
         entry = WeatherClient::ForecastEntry{};
     }
     _snapshot.forecast[0].hasTemperature = true;
+    _snapshot.forecast[0].sky = static_cast<int8_t>(currentSky);
     _snapshot.forecast[0].timestamp = currentHour;
     _snapshot.forecast[0].temperature = _pendingCurrentTemperature;
     _snapshot.forecast[0].rain = _pendingCurrentRain;

@@ -15,6 +15,7 @@ class WeatherClient {
    public:
     struct ForecastEntry {
         bool hasTemperature = false;
+        int8_t sky = -1;  // Raw KMA SKY; separate from forecast precipitation.
         time_t timestamp = 0;
         float temperature = 0.0F;
         float rain = 0.0F;
