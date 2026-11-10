@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import runpy
 import subprocess
 from pathlib import Path
 
@@ -10,16 +11,16 @@ Import("env")
 RAM_LIMIT_BYTES = int(env.GetProjectOption("custom_ram_limit", "52000"))
 
 
-def _size_tool_path() -> Path:
+def _tool_path(name) -> Path:
     toolchain_dir = env.PioPlatform().get_package_dir("toolchain-xtensa")
     if not toolchain_dir:
         raise RuntimeError("toolchain-xtensa package dir not found")
-    tool_name = "xtensa-lx106-elf-size.exe" if os.name == "nt" else "xtensa-lx106-elf-size"
+    tool_name = f"xtensa-lx106-elf-{name}" + (".exe" if os.name == "nt" else "")
     return Path(toolchain_dir) / "bin" / tool_name
 
 
 def _parse_size_totals(elf_path: str) -> tuple[int, int]:
-    size_tool = _size_tool_path()
+    size_tool = _tool_path('size')
     result = subprocess.run(
         [str(size_tool), "-A", "-d", elf_path],
         capture_output=True,
@@ -57,6 +58,11 @@ def _check_ram_limit(source, target, env) -> None:
     elf_path = str(target[0])
     _flash_bytes, ram_bytes = _parse_size_totals(elf_path)
     print(f"[ram_guard] RAM usage {ram_bytes} bytes / limit {RAM_LIMIT_BYTES} bytes")
+    symbols = subprocess.check_output([str(_tool_path('nm')), '-C', '-S', '--defined-only', elf_path], text=True)
+    repository = Path(env['SMALLTV_REPOSITORY_ROOT'])
+    check = runpy.run_path(str(repository / 'tools/gfx_flash_tables.py'))['verify_elf_symbols']
+    table_bytes = check(symbols)
+    print(f"[ram_guard] GFX lookup tables: {table_bytes} bytes verified in flash")
     if ram_bytes > RAM_LIMIT_BYTES:
         raise RuntimeError(
             f"RAM usage {ram_bytes} bytes exceeds safety limit {RAM_LIMIT_BYTES} bytes. "

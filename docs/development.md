@@ -28,6 +28,8 @@ py -m platformio run -d tools/bridge-firmware
 - `.pio/build/esp12e/littlefs.bin`
 - `tools/bridge-firmware/.pio/build/esp12e-bridge/firmware.bin`
 
+`scripts/gfx_flash_tables.py`는 GFX 1.6.9의 데이터 버스 소스 한 개에 빌드 폴더의 대체 헤더를 적용합니다. `tools/gfx_flash_tables.py`가 원본 표의 숫자를 유지한 채 플래시 접근자로 감싸며, 라이브러리 원본은 그대로 둡니다. 버전이나 입력 헤더가 바뀌면 어댑터와 전체 색상 동등성 테스트를 검토해야 합니다. `ram_guard.py`는 정적 RAM과 링크된 표의 플래시 주소를 확인합니다.
+
 ## 웹 UI
 
 - 소스 위치: `data/web`

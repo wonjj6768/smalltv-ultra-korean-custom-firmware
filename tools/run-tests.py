@@ -11,6 +11,21 @@ ROOT = Path(__file__).resolve().parents[1]
 BUILD = ROOT / '.work' / 'tests'
 
 
+def gfx_test(compiler):
+    from gfx_flash_tables import generate
+    gfx = ROOT / '.pio/libdeps/esp12e/GFX Library for Arduino/src'
+    if not gfx.is_dir():
+        raise SystemExit('Build firmware first to install GFX for the flash-table test.')
+    header = generate(gfx, BUILD / 'gfx-flash')
+    executable = BUILD / ('GfxTablesTests.exe' if os.name == 'nt' else 'GfxTablesTests')
+    subprocess.run([compiler, '-std=c++17', '-O2', '-Wall', '-Wextra', '-Werror', '-Wno-format',
+                    '-D_CRT_SECURE_NO_WARNINGS', '-Itests/gfx-stubs', '-Iinclude', '-I' + str(header.parent),
+                    '-I' + str(gfx), '-include', str(ROOT / 'tests/host/TestSupport.h'), '-include', str(header),
+                    str(ROOT / 'tests/host/GfxTablesTests.cpp'), str(gfx / 'Arduino_DataBus.cpp'),
+                    '-o', str(executable)], cwd=ROOT, check=True)
+    subprocess.run([str(executable)], cwd=ROOT, check=True)
+
+
 def display_test(compiler, soak_days=0):
     host = ROOT / 'tools/host-exact'
     gfx = ROOT / '.pio/libdeps/esp12e/GFX Library for Arduino/src'
@@ -49,6 +64,7 @@ def main():
     if args.display_only or args.display_soak:
         display_test(compiler, 65 if args.display_soak else 0)
         return
+    gfx_test(compiler)
     for name in ('WeatherTests', 'NtpTests', 'RuntimeTests', 'WifiTests', 'OtaTests', 'JournalTests'):
         executable = BUILD / (name + ('.exe' if os.name == 'nt' else ''))
         subprocess.run([compiler, '-std=c++17', '-O2', '-Wall', '-Wextra', '-Werror',
