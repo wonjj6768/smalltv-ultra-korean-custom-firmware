@@ -33,7 +33,7 @@ try {
         $log = Join-Path $repoRoot "outputs/verification/$Name.log"
         $previousPreference = $ErrorActionPreference
         $ErrorActionPreference = 'Continue'
-        & $venvPython @Arguments 2>&1 | Tee-Object -FilePath $log
+        & $venvPython @Arguments 2>&1 | ForEach-Object { $_.ToString() } | Tee-Object -FilePath $log
         $code = $LASTEXITCODE
         $ErrorActionPreference = $previousPreference
         if ($code -ne 0) { throw "$Name failed (exit $code). See $log" }

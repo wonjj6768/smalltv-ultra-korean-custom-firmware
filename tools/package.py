@@ -2,6 +2,7 @@
 """Collect the current build, symbols and matching checksums in outputs/."""
 from pathlib import Path
 import hashlib
+import re
 import shutil
 import subprocess
 
@@ -19,6 +20,13 @@ def main():
     for source in FILES.values():
         if not (ROOT / source).is_file():
             raise SystemExit(f'Missing build output: {source}')
+    version = subprocess.check_output(
+        ['git', 'describe', '--tags', '--always', '--dirty=-dev', '--broken=-dev', '--abbrev=8'],
+        cwd=ROOT, text=True).strip()
+    header = (ROOT / 'include/project_version.h').read_text(encoding='utf-8')
+    match = re.search(r'^#define PROJECT_VER "([^"]+)"', header, re.MULTILINE)
+    if not match or match.group(1) != version:
+        raise SystemExit('The firmware version differs from the checkout. Rebuild firmware before packaging.')
     checksums = []
     for name, source in FILES.items():
         target = OUTPUT / name
@@ -27,7 +35,6 @@ def main():
         checksums.append(f'{hashlib.sha256(target.read_bytes()).hexdigest()}  {name}\n')
     (OUTPUT / 'SHA256SUMS.txt').write_text(''.join(checksums), encoding='ascii')
     shutil.copyfile(ROOT / 'docs/stability-validation.md', OUTPUT / 'validation.md')
-    version = subprocess.check_output(['git', 'describe', '--tags', '--always', '--dirty=-dev'], cwd=ROOT, text=True).strip()
     (OUTPUT / 'README-KO.txt').write_text(
         f'SmallTV-Ultra 장기 운전 개선 빌드: {version}\n\n'
         '이미 커스텀 펌웨어를 쓰는 기기: 웹 UI에서 firmware.bin을 업데이트합니다.\n'

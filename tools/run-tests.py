@@ -32,6 +32,10 @@ def main():
     parser.add_argument('--display-only', action='store_true')
     args = parser.parse_args()
     BUILD.mkdir(parents=True, exist_ok=True)
+    # Compiler/linker scratch files must stay in the project, including direct runs.
+    os.environ['TEMP'] = str(ROOT / '.work')
+    os.environ['TMP'] = str(ROOT / '.work')
+    os.environ['TMPDIR'] = str(ROOT / '.work')
     compiler = os.environ.get('CXX') or shutil.which('clang++') or shutil.which('g++')
     if not compiler and os.name == 'nt':
         candidate = Path('C:/Program Files/LLVM/bin/clang++.exe')

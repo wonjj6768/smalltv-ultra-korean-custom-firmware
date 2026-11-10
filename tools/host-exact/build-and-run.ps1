@@ -7,7 +7,11 @@ $ErrorActionPreference = "Stop"
 
 $repoRoot = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
 $clang = "C:\Program Files\LLVM\bin\clang++.exe"
-$exe = Join-Path $PSScriptRoot "run_display_manager_host.exe"
+$scratch = Join-Path $repoRoot '.work/host-exact'
+New-Item -ItemType Directory -Path $scratch -Force | Out-Null
+$env:TEMP = $scratch
+$env:TMP = $scratch
+$exe = Join-Path $scratch "run_display_manager_host.exe"
 $gfxRoot = Join-Path $repoRoot ".pio\libdeps\esp12e\GFX Library for Arduino\src"
 
 if ([string]::IsNullOrWhiteSpace($Output)) {
