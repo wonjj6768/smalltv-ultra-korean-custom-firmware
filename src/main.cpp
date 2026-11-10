@@ -33,6 +33,8 @@
 #include "web/Api.h"
 #include "ntp/NTPClient.h"
 #include "weather/WeatherClient.h"
+#include "runtime/Timing.h"
+#include "runtime/SystemHealth.h"
 
 ConfigManager configManager;
 const char* AP_SSID = "GeekMagic";
@@ -46,7 +48,7 @@ static constexpr uint32_t SERIAL_BAUD_RATE = 115200;
 static constexpr uint32_t BOOT_DELAY_MS = 200;
 static constexpr unsigned long SERVICE_POLL_INTERVAL_MS = 1000UL;
 static constexpr unsigned long DISPLAY_UPDATE_INTERVAL_MS = 100UL;
-static constexpr unsigned long LOOP_IDLE_DELAY_MS = 1UL;
+static constexpr unsigned long LOOP_IDLE_DELAY_MS = 10UL;
 
 Webserver* webserver = nullptr;
 NTPClient* ntpClient = nullptr;
@@ -136,7 +138,7 @@ static void registerRecoveryRedirect() {
 
 static void pumpDisplayDue(bool force = false) {
     const unsigned long now = millis();
-    if (force || static_cast<long>(now - g_nextDisplayUpdateMs) >= 0) {
+    if (force || Timing::due(now, g_nextDisplayUpdateMs)) {
         DisplayManager::update();
         g_nextDisplayUpdateMs = millis() + DISPLAY_UPDATE_INTERVAL_MS;
     }
@@ -194,7 +196,6 @@ void setup() {
 
     wifiManager = new WiFiManager(configManager.getSSID(), configManager.getPassword(), AP_SSID, AP_PASSWORD);
     wifiManager->begin();
-    WiFi.setSleepMode(WIFI_NONE_SLEEP);
 
     ntpClient = new NTPClient();
     ntpClient->begin();
@@ -226,6 +227,7 @@ void setup() {
 }
 
 void loop() {
+    SystemHealth::loop();
     serviceOtaUpdate();
     pumpDisplayDue();
 
@@ -234,7 +236,9 @@ void loop() {
         pumpDisplayDue();
     }
 
-    if (static_cast<long>(millis() - g_nextServicePollMs) >= 0) {
+    if (Timing::due(millis(), g_nextServicePollMs)) {
+        const uint32_t started = millis();
+        if (wifiManager != nullptr) wifiManager->loop();
         if (ntpClient != nullptr) {
             ntpClient->loop();
             pumpDisplayDue();
@@ -246,6 +250,7 @@ void loop() {
         }
 
         g_nextServicePollMs = millis() + SERVICE_POLL_INTERVAL_MS;
+        SystemHealth::recordServiceMs(Timing::elapsed(millis(), started));
     }
 
     EspClass::wdtFeed();  // kick watchdog

@@ -14,14 +14,16 @@
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
+#include <cctype>
 
 #include "config/ConfigManager.h"
 #include "display/DisplayManager.h"
-#include "web/Webserver.h"
 #include "wireless/WiFiManager.h"
+#include "weather/BoundedHttpReader.h"
+#include "weather/KmaJson.h"
+#include "runtime/Timing.h"
 
 extern ConfigManager configManager;
-extern Webserver* webserver;
 
 static constexpr const char* TAG = "WeatherClient";
 static constexpr double LOCAL_PI = 3.14159265358979323846;
@@ -40,87 +42,36 @@ static constexpr unsigned long KMA_DNS_CACHE_TTL_MS = 6UL * 60UL * 60UL * 1000UL
 static constexpr uint32_t KMA_DNS_TIMEOUT_MS = 3000;
 
 static void serviceWatchdog() {
-    static unsigned long nextDisplayPumpMs = 0;
-    static unsigned long nextWebPumpMs = 0;
-    const unsigned long now = millis();
-    EspClass::wdtFeed();  // NOLINT(readability-static-accessed-through-instance)
-    if (webserver != nullptr && static_cast<long>(now - nextWebPumpMs) >= 0) {
-        webserver->handleClient();
-        nextWebPumpMs = now + 40UL;
-    }
-    if (static_cast<long>(now - nextDisplayPumpMs) >= 0) {
+    static uint32_t lastServiceMs = 0;
+    static uint32_t lastDisplayMs = 0;
+    const uint32_t now = millis();
+    if (Timing::elapsed(now, lastServiceMs) < 32) return;
+    lastServiceMs = now;
+    if (Timing::elapsed(now, lastDisplayMs) >= DISPLAY_PUMP_INTERVAL_MS) {
+        lastDisplayMs = now;
         DisplayManager::update();
-        nextDisplayPumpMs = now + DISPLAY_PUMP_INTERVAL_MS;
     }
-    yield();
-}
-
-static auto readHttpStatusLine(Client& client) -> String {
-    String line;
-    line.reserve(32);
-    const unsigned long startedMs = millis();
-    while (millis() - startedMs < 2500UL && (client.connected() || client.available())) {
-        while (client.available()) {
-            const char c = static_cast<char>(client.read());
-            if (c == '\n') {
-                line.trim();
-                return line;
-            }
-            line += c;
-        }
-        delay(1);
-        serviceWatchdog();
-    }
-    line.trim();
-    return line;
-}
-
-static int readHttpHeadersContentLength(Client& client) {
-    int contentLength = -1;
-    String line;
-    line.reserve(64);
-    const unsigned long startedMs = millis();
-    while (client.connected() || client.available()) {
-        if (millis() - startedMs > 2000UL) {
-            return contentLength;
-        }
-        if (!client.available()) {
-            delay(1);
-            serviceWatchdog();
-            continue;
-        }
-
-        const char c = static_cast<char>(client.read());
-        if (c != '\n') {
-            line += c;
-            continue;
-        }
-
-        line.trim();
-        if (line.length() == 0) {
-            return contentLength;
-        }
-        String lower = line;
-        lower.toLowerCase();
-        if (lower.startsWith("content-length:")) {
-            contentLength = line.substring(line.indexOf(':') + 1).toInt();
-        }
-        line = "";
-        serviceWatchdog();
-    }
-
-    return contentLength;
-}
-
-static auto httpOk(const String& statusLine) -> bool {
-    return statusLine.startsWith("HTTP/1.1 200") || statusLine.startsWith("HTTP/1.0 200");
+    // Do not dispatch HTTP handlers inside an active weather transaction: OTA
+    // can unmount LittleFS, and handlers can invalidate in-flight configuration.
+    delay(1);
 }
 
 static auto parseOptionalFloat(const char* value, float fallback = 0.0F) -> float {
-    if (value == nullptr || value[0] == '\0' || value[0] == '-') {
+    if (value == nullptr || value[0] == '\0') {
         return fallback;
     }
-    return strtof(value, nullptr);
+    char* end = nullptr;
+    const float parsed = strtof(value, &end);
+    return end != value && std::isfinite(parsed) && parsed > -900.0F ? parsed : fallback;
+}
+
+static bool parseTemperature(const char* value, float& temperature) {
+    char* end = nullptr;
+    const float parsed = strtof(value, &end);
+    while (end != nullptr && isspace(static_cast<unsigned char>(*end))) ++end;
+    if (end == value || *end != '\0' || !std::isfinite(parsed) || parsed < -80.0F || parsed > 60.0F) return false;
+    temperature = parsed;
+    return true;
 }
 
 static auto copyJsonField(const char* json, const char* key, char* out, size_t outSize) -> bool {
@@ -130,16 +81,16 @@ static auto copyJsonField(const char* json, const char* key, char* out, size_t o
     out[0] = '\0';
 
     char pattern[40] = {};
-    snprintf(pattern, sizeof(pattern), "\"%s\":", key);
+    snprintf(pattern, sizeof(pattern), "\"%s\"", key);
     const char* cursor = strstr(json, pattern);
     if (cursor == nullptr) {
         return false;
     }
 
     cursor += strlen(pattern);
-    while (*cursor == ' ' || *cursor == '\t') {
-        ++cursor;
-    }
+    while (isspace(static_cast<unsigned char>(*cursor))) ++cursor;
+    if (*cursor++ != ':') return false;
+    while (isspace(static_cast<unsigned char>(*cursor))) ++cursor;
 
     bool quoted = false;
     if (*cursor == '"') {
@@ -164,7 +115,7 @@ static auto copyJsonField(const char* json, const char* key, char* out, size_t o
     }
 
     out[written] = '\0';
-    return written > 0;
+    return written > 0 && (quoted ? *cursor == '"' : (*cursor == ',' || *cursor == '}'));
 }
 
 static auto daysFromCivil(int year, unsigned month, unsigned day) -> long {
@@ -262,14 +213,9 @@ static auto formatHourMinute(const tm& timeInfo, int minute) -> String {
 }
 
 static auto latestKmaVilageBaseTm(const tm& nowKst) -> tm {
-    static constexpr int BASE_HOURS[] = {2, 5, 8, 11, 14, 17, 20, 23};
-
-    int selectedHour = -1;
-    for (const int baseHour : BASE_HOURS) {
-        if (nowKst.tm_hour > baseHour || (nowKst.tm_hour == baseHour && nowKst.tm_min >= 10)) {
-            selectedHour = baseHour;
-        }
-    }
+    // The latest evening run no longer contains today's TMX. Use a fixed
+    // whole-day forecast, then cache it for the date and grid.
+    int selectedHour = (nowKst.tm_hour > 2 || (nowKst.tm_hour == 2 && nowKst.tm_min >= 10)) ? 2 : -1;
 
     tm base = nowKst;
     if (selectedHour < 0) {
@@ -347,7 +293,7 @@ static bool applyKmaForecastObject(const char* objectJson,
 
     WeatherClient::ForecastEntry& entry = forecast[index];
     if (strcmp(category, "T1H") == 0) {
-        entry.temperature = parseOptionalFloat(fcstValue, 0.0F);
+        entry.hasTemperature = parseTemperature(fcstValue, entry.temperature);
     } else if (strcmp(category, "RN1") == 0) {
         entry.rain = parseOptionalFloat(fcstValue, 0.0F);
         entry.precipitation = entry.rain;
@@ -365,55 +311,25 @@ static bool applyKmaForecastObject(const char* objectJson,
     return true;
 }
 
-static bool parseKmaForecastStream(Client& client,
-                                   int expectedBytes,
+static bool parseKmaForecastStream(BoundedHttpReader& response,
                                    std::array<WeatherClient::ForecastEntry, KMA_FORECAST_BUFFER_COUNT>& forecast) {
-    for (auto& entry : forecast) {
-        entry = WeatherClient::ForecastEntry{};
-    }
-
+    forecast = {};
     size_t forecastCount = 0;
-    int readCount = 0;
-    unsigned long lastDataMs = millis();
-    bool recording = false;
-    char objectJson[320] = {};
-    size_t objectLength = 0;
-
-    while (expectedBytes <= 0 || readCount < expectedBytes) {
-        if (!client.available()) {
-            if (millis() - lastDataMs > 1500UL) {
-                break;
-            }
-            delay(1);
-            serviceWatchdog();
-            continue;
-        }
-
-        const char c = static_cast<char>(client.read());
-        ++readCount;
-        lastDataMs = millis();
-
-        if (c == '{') {
-            recording = true;
-            objectLength = 0;
-        }
-        if (recording && objectLength + 1 < sizeof(objectJson)) {
-            objectJson[objectLength++] = c;
-            objectJson[objectLength] = '\0';
-        }
-        if (recording && c == '}') {
-            applyKmaForecastObject(objectJson, forecast, forecastCount);
-            recording = false;
-        }
-
-        serviceWatchdog();
+    KmaObjectStream objects;
+    bool responseOk = false;
+    int value;
+    while ((value = response.read()) >= 0) {
+        if (!objects.push(static_cast<char>(value))) continue;
+        char code[8] = {};
+        if (copyJsonField(objects.object(), "resultCode", code, sizeof(code))) responseOk = strcmp(code, "00") == 0;
+        applyKmaForecastObject(objects.object(), forecast, forecastCount);
     }
-
-    return forecastCount > 0;
+    bool hasTemperature = false;
+    for (const auto& entry : forecast) hasTemperature |= entry.hasTemperature;
+    return response.complete() && objects.complete() && responseOk && hasTemperature;
 }
 
-static bool parseKmaCurrentStream(Client& client,
-                                  int expectedBytes,
+static bool parseKmaCurrentStream(BoundedHttpReader& response,
                                   float& currentTemperature,
                                   float& currentRain,
                                   float& currentHumidity,
@@ -422,133 +338,59 @@ static bool parseKmaCurrentStream(Client& client,
     currentRain = 0.0F;
     currentHumidity = -1.0F;
     currentPty = 0;
-
-    int readCount = 0;
-    unsigned long lastDataMs = millis();
-    bool recording = false;
-    char objectJson[240] = {};
-    size_t objectLength = 0;
-    bool sawValue = false;
-
-    while (expectedBytes <= 0 || readCount < expectedBytes) {
-        if (!client.available()) {
-            if (millis() - lastDataMs > 1500UL) {
-                break;
-            }
-            delay(1);
-            serviceWatchdog();
-            continue;
+    KmaObjectStream objects;
+    bool responseOk = false;
+    bool sawTemperature = false;
+    int c;
+    while ((c = response.read()) >= 0) {
+        if (!objects.push(static_cast<char>(c))) continue;
+        const char* objectJson = objects.object();
+        char code[8] = {};
+        if (copyJsonField(objectJson, "resultCode", code, sizeof(code))) responseOk = strcmp(code, "00") == 0;
+        char category[8] = {};
+        char value[24] = {};
+        if (!copyJsonField(objectJson, "category", category, sizeof(category)) ||
+            !copyJsonField(objectJson, "obsrValue", value, sizeof(value))) continue;
+        if (strcmp(category, "T1H") == 0) {
+            sawTemperature = parseTemperature(value, currentTemperature);
+        } else if (strcmp(category, "RN1") == 0) {
+            currentRain = std::max(0.0F, parseOptionalFloat(value));
+        } else if (strcmp(category, "REH") == 0) {
+            currentHumidity = parseOptionalFloat(value, -1.0F);
+        } else if (strcmp(category, "PTY") == 0) {
+            currentPty = atoi(value);
         }
-
-        const char c = static_cast<char>(client.read());
-        ++readCount;
-        lastDataMs = millis();
-
-        if (c == '{') {
-            recording = true;
-            objectLength = 0;
-        }
-        if (recording && objectLength + 1 < sizeof(objectJson)) {
-            objectJson[objectLength++] = c;
-            objectJson[objectLength] = '\0';
-        }
-        if (recording && c == '}') {
-            char category[8] = {};
-            char value[24] = {};
-            if (copyJsonField(objectJson, "category", category, sizeof(category)) &&
-                copyJsonField(objectJson, "obsrValue", value, sizeof(value))) {
-                if (strcmp(category, "T1H") == 0) {
-                    currentTemperature = parseOptionalFloat(value, 0.0F);
-                    sawValue = true;
-                } else if (strcmp(category, "RN1") == 0) {
-                    currentRain = parseOptionalFloat(value, 0.0F);
-                    sawValue = true;
-                } else if (strcmp(category, "REH") == 0) {
-                    currentHumidity = parseOptionalFloat(value, -1.0F);
-                    sawValue = true;
-                } else if (strcmp(category, "PTY") == 0) {
-                    currentPty = atoi(value);
-                    sawValue = true;
-                }
-            }
-            recording = false;
-        }
-
-        serviceWatchdog();
     }
-
-    return sawValue;
+    return response.complete() && objects.complete() && responseOk && sawTemperature;
 }
 
-static bool parseKmaDailyHighStream(Client& client,
-                                    int expectedBytes,
+static bool parseKmaDailyHighStream(BoundedHttpReader& response,
                                     const String& todayDate,
                                     float& todayHighTemperature,
                                     String& highDate) {
-    todayHighTemperature = 0.0F;
-    highDate = "";
-
-    int readCount = 0;
-    unsigned long lastDataMs = millis();
-    bool recording = false;
-    char objectJson[320] = {};
-    size_t objectLength = 0;
+    KmaObjectStream objects;
+    bool responseOk = false;
     bool foundTmx = false;
-    bool foundTmp = false;
-    float tmpHigh = -100.0F;
-
-    while (expectedBytes <= 0 || readCount < expectedBytes) {
-        if (!client.available()) {
-            if (millis() - lastDataMs > 1500UL) {
-                break;
-            }
-            delay(1);
-            serviceWatchdog();
-            continue;
+    float temperature = 0.0F;
+    int c;
+    while ((c = response.read()) >= 0) {
+        if (!objects.push(static_cast<char>(c))) continue;
+        const char* objectJson = objects.object();
+        char code[8] = {};
+        if (copyJsonField(objectJson, "resultCode", code, sizeof(code))) responseOk = strcmp(code, "00") == 0;
+        char category[8] = {};
+        char fcstDate[12] = {};
+        char value[24] = {};
+        if (copyJsonField(objectJson, "category", category, sizeof(category)) && strcmp(category, "TMX") == 0 &&
+            copyJsonField(objectJson, "fcstDate", fcstDate, sizeof(fcstDate)) && todayDate == fcstDate &&
+            copyJsonField(objectJson, "fcstValue", value, sizeof(value)) && parseTemperature(value, temperature)) {
+            foundTmx = true;
         }
-
-        const char c = static_cast<char>(client.read());
-        ++readCount;
-        lastDataMs = millis();
-
-        if (c == '{') {
-            recording = true;
-            objectLength = 0;
-        }
-        if (recording && objectLength + 1 < sizeof(objectJson)) {
-            objectJson[objectLength++] = c;
-            objectJson[objectLength] = '\0';
-        }
-        if (recording && c == '}') {
-            char category[8] = {};
-            char fcstDate[12] = {};
-            char value[24] = {};
-            if (copyJsonField(objectJson, "category", category, sizeof(category)) &&
-                copyJsonField(objectJson, "fcstDate", fcstDate, sizeof(fcstDate)) &&
-                strcmp(fcstDate, todayDate.c_str()) == 0 &&
-                copyJsonField(objectJson, "fcstValue", value, sizeof(value))) {
-                if (strcmp(category, "TMX") == 0) {
-                    todayHighTemperature = parseOptionalFloat(value, todayHighTemperature);
-                    foundTmx = true;
-                } else if (strcmp(category, "TMP") == 0 && !foundTmx) {
-                    const float temperature = parseOptionalFloat(value, tmpHigh);
-                    tmpHigh = foundTmp ? std::max(tmpHigh, temperature) : temperature;
-                    foundTmp = true;
-                }
-            }
-            recording = false;
-        }
-
-        serviceWatchdog();
     }
-
-    if (!foundTmx && foundTmp) {
-        todayHighTemperature = tmpHigh;
-        highDate = todayDate;
-    } else if (foundTmx) {
-        highDate = todayDate;
-    }
-    return foundTmx || foundTmp;
+    if (!response.complete() || !objects.complete() || !responseOk || !foundTmx) return false;
+    todayHighTemperature = temperature;
+    highDate = todayDate;
+    return true;
 }
 
 static bool fetchKmaDailyHighTemperature(const IPAddress& address,
@@ -579,16 +421,8 @@ static bool fetchKmaDailyHighTemperature(const IPAddress& address,
     client.print(KMA_API_HOST);
     client.print(F("\r\nUser-Agent: SmallTVUltraKoreanCustomFirmware/1.0\r\nAccept-Encoding: identity\r\nConnection: close\r\n\r\n"));
 
-    const String statusLine = readHttpStatusLine(client);
-    serviceWatchdog();
-    if (!httpOk(statusLine)) {
-        client.stop();
-        return false;
-    }
-
-    const int contentLength = readHttpHeadersContentLength(client);
-    serviceWatchdog();
-    const bool parsed = parseKmaDailyHighStream(client, contentLength, todayDate, todayHighTemperature, highDate);
+    BoundedHttpReader response(client, serviceWatchdog);
+    const bool parsed = response.begin() && parseKmaDailyHighStream(response, todayDate, todayHighTemperature, highDate);
     client.stop();
     serviceWatchdog();
     return parsed;
@@ -639,6 +473,21 @@ void WeatherClient::begin() {
 }
 
 void WeatherClient::loop() {
+    const tm nowKst = kstNowTm();
+    if (nowKst.tm_year + 1900 >= 2024) {
+        const String today = formatKstDate(nowKst);
+        if (_calendarDate != today) {
+            _calendarDate = today;
+            _snapshot.hasTodayHighTemperature = false;
+            _snapshot.todayHighTemperature = 0.0F;
+            _snapshot.todayHighDate = "";
+            _highBaseKey = "";
+            _refreshPhase = RefreshPhase::Idle;
+            _snapshot.fetching = false;
+            _nextRefreshMs = millis();
+            DisplayManager::invalidateWeather();
+        }
+    }
     if (!configManager.isWeatherEnabled()) {
         _snapshot.fetching = false;
         _refreshPhase = RefreshPhase::Idle;
@@ -659,7 +508,7 @@ void WeatherClient::loop() {
     }
 
     const unsigned long nowMs = millis();
-    if (static_cast<long>(nowMs - _nextRefreshMs) >= 0) {
+    if (Timing::due(nowMs, _nextRefreshMs)) {
         fetchForecast();
     }
 }
@@ -671,7 +520,19 @@ bool WeatherClient::refreshNow() {
 
 void WeatherClient::requestRefresh(unsigned long delayMs) {
     _snapshot.status = "refresh queued";
+    _refreshRequested = _refreshPhase != RefreshPhase::Idle;
     _nextRefreshMs = millis() + delayMs;
+}
+
+void WeatherClient::configurationChanged() {
+    _refreshPhase = RefreshPhase::Idle;
+    _snapshot = Snapshot{};
+    _highBaseKey = "";
+    _failures = 0;
+    _refreshRequested = false;
+    _kmaAddressResolvedMs = 0;
+    requestRefresh();
+    DisplayManager::invalidateWeather();
 }
 
 auto WeatherClient::getSnapshot() const -> const Snapshot& { return _snapshot; }
@@ -679,6 +540,12 @@ auto WeatherClient::getSnapshot() const -> const Snapshot& { return _snapshot; }
 bool WeatherClient::startKmaRefresh() {
     if (_refreshPhase != RefreshPhase::Idle) {
         return true;
+    }
+
+    if (ESP.getFreeHeap() < 6000 || ESP.getMaxFreeBlockSize() < 2048) {
+        _snapshot.status = "weather deferred: low heap";
+        _nextRefreshMs = millis() + 60000UL;
+        return false;
     }
 
     _snapshot.status = "kma current queued";
@@ -766,7 +633,8 @@ bool WeatherClient::runKmaRefreshStep() {
         case RefreshPhase::Forecast:
             switch (fetchKmaForecastStep()) {
                 case StepResult::Success:
-                    finishKmaRefresh(true);
+                    DisplayManager::invalidateWeather();
+                    _refreshPhase = RefreshPhase::DailyHigh;
                     return true;
                 case StepResult::Continue:
                     return true;
@@ -775,6 +643,10 @@ bool WeatherClient::runKmaRefreshStep() {
                     finishKmaRefresh(false);
                     return false;
             }
+        case RefreshPhase::DailyHigh:
+            fetchKmaDailyHighStep();
+            finishKmaRefresh(true);
+            return true;
         case RefreshPhase::Idle:
         default:
             return true;
@@ -783,8 +655,7 @@ bool WeatherClient::runKmaRefreshStep() {
 
 bool WeatherClient::resolveKmaAddressStep() {
     const unsigned long nowMs = millis();
-    if (_kmaAddressResolvedMs != 0 &&
-        static_cast<long>(nowMs - (_kmaAddressResolvedMs + KMA_DNS_CACHE_TTL_MS)) < 0) {
+    if (_kmaAddressResolvedMs != 0 && Timing::elapsed(nowMs, _kmaAddressResolvedMs) < KMA_DNS_CACHE_TTL_MS) {
         return true;
     }
 
@@ -835,18 +706,9 @@ bool WeatherClient::fetchKmaCurrentStep() {
     client.print(KMA_API_HOST);
     client.print(F("\r\nUser-Agent: SmallTVUltraKoreanCustomFirmware/1.0\r\nAccept-Encoding: identity\r\nConnection: close\r\n\r\n"));
 
-    String statusLine = readHttpStatusLine(client);
-    serviceWatchdog();
-    if (!httpOk(statusLine)) {
-        _snapshot.status = "kma current http error";
-        client.stop();
-        return false;
-    }
-    const int ncstContentLength = readHttpHeadersContentLength(client);
-    serviceWatchdog();
-
-    const bool currentParsed =
-        parseKmaCurrentStream(client, ncstContentLength, _pendingCurrentTemperature, _pendingCurrentRain,
+    BoundedHttpReader response(client, serviceWatchdog);
+    const bool currentParsed = response.begin() &&
+        parseKmaCurrentStream(response, _pendingCurrentTemperature, _pendingCurrentRain,
                               _pendingCurrentHumidity, _pendingCurrentPty);
     client.stop();
     serviceWatchdog();
@@ -870,11 +732,10 @@ WeatherClient::StepResult WeatherClient::fetchKmaForecastStep() {
     }
 
     const String basePath = "/api/typ02/openApi/VilageFcstInfoService_2.0";
-    const String path = basePath + "/getUltraSrtFcst?pageNo=1&numOfRows=40&dataType=JSON&base_date=" +
+    const String path = basePath + "/getUltraSrtFcst?pageNo=1&numOfRows=60&dataType=JSON&base_date=" +
                         _pendingUltraDate + "&base_time=" + _pendingUltraTime + "&nx=" + String(_pendingNx) +
                         "&ny=" + String(_pendingNy) + "&authKey=" + apiKey;
 
-    int fcstContentLength = -1;
     WiFiClient forecastClient;
     forecastClient.setTimeout(800);
     if (!forecastClient.connect(_kmaAddress, KMA_API_PORT)) {
@@ -896,33 +757,14 @@ WeatherClient::StepResult WeatherClient::fetchKmaForecastStep() {
     forecastClient.print(F(" HTTP/1.0\r\nHost: "));
     forecastClient.print(KMA_API_HOST);
     forecastClient.print(F("\r\nUser-Agent: SmallTVUltraKoreanCustomFirmware/1.0\r\nAccept-Encoding: identity\r\nConnection: close\r\n\r\n"));
-    const String statusLine = readHttpStatusLine(forecastClient);
-    serviceWatchdog();
-    if (!httpOk(statusLine)) {
-        _snapshot.status = "kma forecast http error";
-        Logger::warn((String("KMA forecast HTTP retry ") + String(_forecastAttempt + 1) + ": " + statusLine).c_str(),
-                     TAG);
-        forecastClient.stop();
-        ++_forecastAttempt;
-        serviceWatchdog();
-        if (_forecastAttempt < 2) {
-            _snapshot.status = "kma forecast retry queued";
-            return StepResult::Continue;
-        }
-        return StepResult::Failed;
-    }
-
-    fcstContentLength = readHttpHeadersContentLength(forecastClient);
-    serviceWatchdog();
+    BoundedHttpReader response(forecastClient, serviceWatchdog);
     std::array<WeatherClient::ForecastEntry, KMA_FORECAST_BUFFER_COUNT> forecast{};
-    const bool forecastParsed = parseKmaForecastStream(forecastClient, fcstContentLength, forecast);
+    const bool forecastParsed = response.begin() && parseKmaForecastStream(response, forecast);
     forecastClient.stop();
     serviceWatchdog();
 
     if (!forecastParsed) {
-        if (fcstContentLength >= 0) {
-            _snapshot.status = String("kma forecast parse failed len ") + String(fcstContentLength);
-        }
+        _snapshot.status = "kma forecast response invalid or timed out";
         Logger::warn("KMA forecast stream parse failed", TAG);
         ++_forecastAttempt;
         if (_forecastAttempt < 2) {
@@ -934,24 +776,9 @@ WeatherClient::StepResult WeatherClient::fetchKmaForecastStep() {
 
     const tm nowKst = kstNowTm();
     const time_t currentHour = makeKstHourTimestamp(nowKst);
-    const String todayDate = formatKstDate(nowKst);
-    const tm vilageBase = latestKmaVilageBaseTm(nowKst);
-    float fetchedTodayHighTemperature = 0.0F;
-    String fetchedTodayHighDate;
-    bool hasTodayHighTemperature =
-        fetchKmaDailyHighTemperature(_kmaAddress, apiKey, todayDate, formatKstDate(vilageBase),
-                                     formatHourMinute(vilageBase, 0), _pendingNx, _pendingNy,
-                                     fetchedTodayHighTemperature, fetchedTodayHighDate);
-    float todayHighTemperature = fetchedTodayHighTemperature;
-    String effectiveTodayHighDate = fetchedTodayHighDate;
-    if (!hasTodayHighTemperature && _snapshot.hasTodayHighTemperature && _snapshot.todayHighDate == todayDate) {
-        todayHighTemperature = _snapshot.todayHighTemperature;
-        effectiveTodayHighDate = _snapshot.todayHighDate;
-        hasTodayHighTemperature = true;
-    }
     int currentSkyWeatherCode = -1;
     for (const auto& entry : forecast) {
-        if (entry.timestamp == currentHour && entry.weatherCode >= 0) {
+        if (entry.hasTemperature && entry.timestamp == currentHour && entry.weatherCode >= 0) {
             currentSkyWeatherCode = entry.weatherCode;
             break;
         }
@@ -965,9 +792,6 @@ WeatherClient::StepResult WeatherClient::fetchKmaForecastStep() {
     _snapshot.currentHumidity = _pendingCurrentHumidity;
     _snapshot.currentCloudCover = 0.0F;
     _snapshot.currentVisibility = 0.0F;
-    _snapshot.hasTodayHighTemperature = hasTodayHighTemperature;
-    _snapshot.todayHighTemperature = todayHighTemperature;
-    _snapshot.todayHighDate = hasTodayHighTemperature ? effectiveTodayHighDate : "";
     _snapshot.currentWeatherCode =
         _pendingCurrentPty != 0
             ? mapKmaWeatherCode(3, _pendingCurrentPty)
@@ -979,6 +803,7 @@ WeatherClient::StepResult WeatherClient::fetchKmaForecastStep() {
     for (auto& entry : _snapshot.forecast) {
         entry = WeatherClient::ForecastEntry{};
     }
+    _snapshot.forecast[0].hasTemperature = true;
     _snapshot.forecast[0].timestamp = currentHour;
     _snapshot.forecast[0].temperature = _pendingCurrentTemperature;
     _snapshot.forecast[0].rain = _pendingCurrentRain;
@@ -988,7 +813,7 @@ WeatherClient::StepResult WeatherClient::fetchKmaForecastStep() {
 
     size_t outputIndex = 1;
     for (const auto& entry : forecast) {
-        if (entry.timestamp <= currentHour) {
+        if (!entry.hasTemperature || entry.timestamp <= currentHour) {
             continue;
         }
         _snapshot.forecast[outputIndex] = entry;
@@ -1007,11 +832,45 @@ WeatherClient::StepResult WeatherClient::fetchKmaForecastStep() {
     return StepResult::Success;
 }
 
+void WeatherClient::fetchKmaDailyHighStep() {
+    const tm nowKst = kstNowTm();
+    const String today = formatKstDate(nowKst);
+    const tm base = latestKmaVilageBaseTm(nowKst);
+    const String baseDate = formatKstDate(base);
+    const String baseTime = formatHourMinute(base, 0);
+    const String baseKey = baseDate + baseTime;
+    if (_snapshot.hasTodayHighTemperature && _snapshot.todayHighDate == today && _highBaseKey == baseKey) return;
+
+    float temperature = 0.0F;
+    String highDate;
+    if (fetchKmaDailyHighTemperature(_kmaAddress, configManager.getWeatherKmaApiKey(), today, baseDate, baseTime,
+                                   _pendingNx, _pendingNy, temperature, highDate)) {
+        _snapshot.hasTodayHighTemperature = true;
+        _snapshot.todayHighTemperature = temperature;
+        _snapshot.todayHighDate = highDate;
+        _highBaseKey = baseKey;
+    } else {
+        _snapshot.status = "ok; daily high unavailable";
+    }
+}
+
 void WeatherClient::finishKmaRefresh(bool ok) {
     _snapshot.fetching = false;
     _refreshPhase = RefreshPhase::Idle;
-    const unsigned long retryDelayMs = _snapshot.hasData ? WEATHER_STALE_RETRY_MS : WEATHER_INITIAL_RETRY_MS;
+    if (ok) {
+        _failures = 0;
+        ++_successfulRefreshes;
+    } else {
+        _failures = std::min<uint8_t>(5, _failures + 1);
+        ++_failedRefreshes;
+    }
+    const unsigned long retryDelayMs = std::min<unsigned long>(15UL * 60000UL,
+        (_snapshot.hasData ? WEATHER_STALE_RETRY_MS : WEATHER_INITIAL_RETRY_MS) << (_failures > 0 ? _failures - 1 : 0));
     _nextRefreshMs = millis() + (ok ? nextKmaStableRefreshDelayMs() : retryDelayMs);
+    if (_refreshRequested) {
+        _refreshRequested = false;
+        _nextRefreshMs = millis();
+    }
     if (ok && (configManager.isClockEnabled() || configManager.isWeatherEnabled())) {
         DisplayManager::invalidateWeather();
         DisplayManager::drawClock();
@@ -1026,7 +885,7 @@ bool WeatherClient::fetchForecast() {
     _refreshPhase = RefreshPhase::Idle;
     _snapshot.fetching = false;
     const unsigned long nowMs = millis();
-    if (static_cast<long>(_nextRefreshMs - nowMs) <= 0) {
+    if (Timing::due(nowMs, _nextRefreshMs)) {
         _nextRefreshMs = nowMs + WEATHER_INITIAL_RETRY_MS;
     }
     return false;

@@ -4,6 +4,8 @@ function ntpHandler() {
     lastStatus: "",
     lastSyncTime: 0,
     lastOk: false,
+    syncing: false,
+    statusTimer: null,
     ntpServer: "",
     timezoneRegion: "Asia/Seoul",
     timezoneOffsetMinutes: 540,
@@ -48,14 +50,19 @@ function ntpHandler() {
     },
 
     fetchStatus() {
-      apiFetch("/api/v1/ntp/status")
+      clearTimeout(this.statusTimer);
+      return apiFetch("/api/v1/ntp/status")
         .then((r) => r.json())
         .then((data) => {
           this.lastStatus = data.lastStatus || "";
           this.lastSyncTime = data.lastSyncTime || 0;
           this.lastOk = data.lastOk || false;
+          this.syncing = !!data.syncing;
+          this.loading = this.syncing;
+          if (this.syncing) this.statusTimer = setTimeout(() => this.fetchStatus(), 1000);
         })
         .catch((err) => {
+          this.loading = false;
           this.lastStatus = "error fetching status";
           console.error(err);
         });
@@ -68,14 +75,16 @@ function ntpHandler() {
         .then((data) => {
           this.lastStatus = data.lastStatus || "";
           this.lastSyncTime = data.lastSyncTime || 0;
-          this.lastOk = data.status === "ok";
+          this.lastOk = !!data.lastOk;
+          this.syncing = !!data.syncing;
+          if (this.syncing) this.statusTimer = setTimeout(() => this.fetchStatus(), 1000);
         })
         .catch((err) => {
           this.lastStatus = "sync failed";
           console.error(err);
         })
         .finally(() => {
-          this.loading = false;
+          this.loading = this.syncing;
         });
     },
 
@@ -131,5 +140,7 @@ function ntpHandler() {
       this.fetchStatus();
       this.fetchConfig();
     },
+
+    destroy() { clearTimeout(this.statusTimer); },
   };
 }

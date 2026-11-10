@@ -16,6 +16,9 @@ WiFiManager* wifiManager = nullptr;
 bool g_legacyUpdateModeEnabled = false;
 const char* AP_SSID = "GeekMagic";
 std::time_t g_hostNow = 0;
+#if defined(FIRMWARE_HOST_TEST)
+uint64_t g_simMs = 0;
+#endif
 
 WiFiManager::WiFiManager(const char* staSsid, const char* staPass, const char* apSsid, const char* apPass)
     : _staSsid(staSsid), _staPass(staPass), _apSsid(apSsid), _apPass(apPass) {}
@@ -177,6 +180,12 @@ static auto applyWeatherPreset(WeatherClient::Snapshot& snapshot, const std::str
         entry.humidity = humidity[index];
         entry.weatherCode = weatherCodes[index];
     }
+    snapshot.hasTodayHighTemperature = true;
+    snapshot.todayHighTemperature = scenario == "rain" ? 21.0F : 25.0F;
+    const std::time_t kst = now + 9 * 3600;
+    char highDate[16] = {};
+    std::strftime(highDate, sizeof(highDate), "%Y%m%d", std::gmtime(&kst));
+    snapshot.todayHighDate = highDate;
 }
 
 static auto renderTextPreset(Arduino_GFX* gfx) -> void {
@@ -345,6 +354,36 @@ int main(int argc, char** argv) {
 
     auto* gfx = DisplayManager::getGfx();
     auto* surface = static_cast<Arduino_ST7789*>(gfx);
+#if defined(FIRMWARE_HOST_TEST)
+    auto assertFrame = [](bool ok, const char* description) {
+        if (!ok) { std::cerr << "FAIL display: " << description << '\n'; std::exit(1); }
+    };
+    auto frame = surface->checksum();
+    g_simMs = 25ULL * 86400000ULL;
+    ++g_hostNow;
+    DisplayManager::update();
+    assertFrame(surface->checksum() != frame, "clock must still redraw after 24.8 days");
+    frame = surface->checksum();
+    DisplayManager::pauseClock(5000);
+    ++g_hostNow;
+    g_simMs += 1000;
+    DisplayManager::update();
+    assertFrame(surface->checksum() == frame, "active pause must be respected");
+    g_simMs += 5000;
+    DisplayManager::update();
+    assertFrame(surface->checksum() != frame, "expired pause must resume the clock");
+    frame = surface->checksum();
+    g_simMs = UINT32_MAX - 2000ULL;
+    DisplayManager::pauseClock(5000);
+    ++g_hostNow;
+    g_simMs += 3000;
+    DisplayManager::update();
+    assertFrame(surface->checksum() == frame, "pause must survive millis rollover");
+    g_simMs += 2000;
+    DisplayManager::update();
+    assertFrame(surface->checksum() != frame, "pause must expire after millis rollover");
+    std::cout << "PASS production display 25-day/pause/rollover framebuffer checks\n";
+#endif
     if (surface == nullptr || !surface->saveBMP(outputPath)) {
         std::cerr << "Failed to save BMP to " << outputPath << '\n';
         return 1;

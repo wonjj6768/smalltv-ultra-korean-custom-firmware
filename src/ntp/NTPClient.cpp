@@ -20,10 +20,13 @@
 #include "ntp/NTPClient.h"
 #include <ctime>
 #include <array>
-#include <lwip/apps/sntp.h>
+#include <algorithm>
+#include <coredecls.h>
 #include <Logger.h>
 #include <wireless/WiFiManager.h>
 #include "config/ConfigManager.h"
+#include "runtime/Timing.h"
+#include "display/DisplayManager.h"
 
 extern ConfigManager configManager;
 
@@ -59,21 +62,30 @@ static constexpr size_t STATUS_BUFFER_SIZE = 64U;
  */
 static constexpr int TM_YEAR_BASE = 1900;
 static constexpr int SECONDS_PER_MINUTE = 60;
+static uint32_t g_sntpIntervalMs = 3600UL * MILLIS_PER_SECOND;
+
+// ESP8266's documented weak hook: keep native periodic SNTP running.
+uint32_t sntp_update_delay_MS_rfc_not_less_than_15000() { return g_sntpIntervalMs; }
 
 NTPClient::NTPClient() = default;
 
 /**
  * @brief Initialize the NTP client
- * @param syncIntervalSeconds Sync interval in seconds (default: 6 hours)
+ * @param syncIntervalSeconds Sync interval in seconds (default: 1 hour)
  * @param maxRetries Maximum number of retries on failure (default: 3)
  *
  * @return void
  */
 void NTPClient::begin(uint32_t syncIntervalSeconds, uint8_t maxRetries) {
-    _syncIntervalSeconds = syncIntervalSeconds;
-    _maxRetries = maxRetries;
+    _syncIntervalSeconds = std::max<uint32_t>(15, std::min<uint32_t>(86400, syncIntervalSeconds));
+    g_sntpIntervalMs = _syncIntervalSeconds * MILLIS_PER_SECOND;
+    _maxRetries = std::max<uint8_t>(1, maxRetries);
     _lastStatus = "not started";
     _nextSyncAttemptMs = millis();
+    settimeofday_cb([this](bool fromSntp) {
+        // This callback can run inside yield(). Leave rendering/logging to loop().
+        if (fromSntp) ++_syncNotifications;
+    });
 
     Logger::info("NTP client initialized", TAG);
 }
@@ -84,19 +96,29 @@ void NTPClient::begin(uint32_t syncIntervalSeconds, uint8_t maxRetries) {
  * @return void
  */
 void NTPClient::loop() {
+    if (_handledNotifications != _syncNotifications) {
+        _handledNotifications = _syncNotifications;
+        const time_t now = time(nullptr);
+        if (now > REASONABLE_EPOCH) finishSync(true, now);
+    }
     if (!WiFiManager::isConnected()) {
         _lastStatus = "network unavailable";
         _syncInProgress = false;
+        _wasConnected = false;
         return;
     }
 
-    unsigned long nowMs = millis();
+    if (!_wasConnected) {
+        _wasConnected = true;
+        _attempts = 0;
+        _nextSyncAttemptMs = millis();
+    }
     if (_syncInProgress) {
         pollSync();
         return;
     }
 
-    if (nowMs >= _nextSyncAttemptMs) {
+    if (Timing::due(millis(), _nextSyncAttemptMs)) {
         startSync();
     }
 }
@@ -104,21 +126,30 @@ void NTPClient::loop() {
 void NTPClient::applyConfiguration() {
     const char* srv = configManager.getNtpServer();
     const char* server1 = (srv != nullptr && srv[0] != '\0') ? srv : DEFAULT_NTP_SERVER1;
-    const char* server2 = (srv != nullptr && srv[0] != '\0') ? DEFAULT_NTP_SERVER1 : nullptr;
+    // lwIP retains this pointer. Configuration strings may be replaced by the UI.
+    snprintf(_serverName, sizeof(_serverName), "%s", server1);
     const long gmtOffsetSeconds =
         static_cast<long>(configManager.getTimezoneOffsetMinutes()) * static_cast<long>(SECONDS_PER_MINUTE);
 
-    if (server2 != nullptr) {
-        configTime(gmtOffsetSeconds, 0, server1, server2);
+    configTime(gmtOffsetSeconds, 0, _serverName, "time.google.com", "time.cloudflare.com");
+}
+
+void NTPClient::configurationChanged() {
+    _attempts = 0;
+    _wasConnected = WiFiManager::isConnected();
+    if (_wasConnected) {
+        startSync();
     } else {
-        configTime(gmtOffsetSeconds, 0, server1);
+        applyConfiguration();  // Timezone changes also apply while offline.
+        _syncInProgress = false;
+        _lastStatus = "network unavailable";
     }
 }
 
 /**
  * @brief Trigger an immediate NTP sync
  *
- * @return true if sync was successful false otherwise
+ * @return true if the asynchronous request was accepted
  */
 auto NTPClient::syncNow() -> bool {
     if (!WiFiManager::isConnected()) {
@@ -130,35 +161,34 @@ auto NTPClient::syncNow() -> bool {
         return false;
     }
 
-    startSync();
-    return _lastOk;
+    if (!_syncInProgress) {
+        _wasConnected = true;
+        _attempts = 0;
+        startSync();
+    }
+    return true;  // Request accepted; success requires a new SNTP callback.
 }
 
 void NTPClient::startSync() {
     Logger::info("Starting NTP sync...", TAG);
     _syncStartedMs = millis();
     _syncInProgress = true;
+    if (_attempts < _maxRetries) ++_attempts;
     _lastStatus = "syncing";
     applyConfiguration();
 }
 
 void NTPClient::pollSync() {
-    const time_t now = time(nullptr);
-    if (now > REASONABLE_EPOCH) {
-        finishSync(true, now);
-        return;
-    }
-
-    if (millis() - _syncStartedMs >= DEFAULT_NTP_TIMEOUT_MS) {
+    if (Timing::elapsed(millis(), _syncStartedMs) >= DEFAULT_NTP_TIMEOUT_MS) {
         finishSync(false);
     }
 }
 
 void NTPClient::finishSync(bool ok, time_t now) {
     _syncInProgress = false;
-    _nextSyncAttemptMs =
-        millis() + (ok ? _syncIntervalSeconds * MILLIS_PER_SECOND : DEFAULT_NTP_TIMEOUT_MS);
-    sntp_stop();
+    // Allow the native hourly response to arrive before forcing a restart.
+    const uint32_t retryMs = _attempts < _maxRetries ? 30000UL : 5UL * 60UL * MILLIS_PER_SECOND;
+    _nextSyncAttemptMs = millis() + (ok ? g_sntpIntervalMs + 20000UL : retryMs);
 
     if (!ok) {
         _lastOk = false;
@@ -169,8 +199,12 @@ void NTPClient::finishSync(bool ok, time_t now) {
 
     _lastSync = now;
     _lastOk = true;
+    _attempts = 0;
+    DisplayManager::applyConfiguredBrightness();
+    DisplayManager::invalidateWeather();
     std::array<char, STATUS_BUFFER_SIZE> buf;
     struct tm* tm_info = localtime(&now);
+    if (tm_info == nullptr) { _lastStatus = "synced"; return; }
     snprintf(buf.data(), buf.size(), "Synced: %04d-%02d-%02d %02d:%02d:%02d", tm_info->tm_year + TM_YEAR_BASE,
              tm_info->tm_mon + 1, tm_info->tm_mday, tm_info->tm_hour, tm_info->tm_min, tm_info->tm_sec);
     _lastStatus = buf.data();

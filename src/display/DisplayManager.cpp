@@ -37,6 +37,7 @@
 #include "display/Gif.h"
 #include "weather/WeatherClient.h"
 #include "wireless/WiFiManager.h"
+#include "runtime/Timing.h"
 
 static Gif* g_gif = nullptr;
 
@@ -69,6 +70,7 @@ static constexpr int16_t CLOCK_SECONDS_CANVAS_WIDTH = 23;
 static constexpr int16_t CLOCK_SECONDS_DIGIT_GAP = 2;
 
 static unsigned long g_clockPausedUntilMs = 0;
+static bool g_clockPaused = false;
 static time_t g_lastClockDrawnSecond = 0;
 static time_t g_lastClockStaticMinute = -1;
 static bool g_clockLastHadValidTime = false;
@@ -755,6 +757,7 @@ static auto lcdBuildClockDashboardScene(time_t now, bool validTime, bool showClo
         input.weather.currentHumidity = weather.currentHumidity;
         input.weather.hasTodayHighTemperature = weather.hasTodayHighTemperature;
         input.weather.todayHighTemperature = weather.todayHighTemperature;
+        input.weather.todayHighDate = weather.todayHighDate.c_str();
         input.weather.currentWeatherCode = weather.currentWeatherCode;
         input.weather.timezone = weather.timezone.length() != 0 ? weather.timezone.c_str() : configManager.getWeatherTimezone();
         input.weather.locationName = configManager.getWeatherLocationName();
@@ -2140,6 +2143,7 @@ auto DisplayManager::invalidateWeather() -> void {
 auto DisplayManager::pauseClock(uint32_t durationMs) -> void {
     const unsigned long nowMs = millis();
     g_clockPausedUntilMs = nowMs + durationMs;
+    g_clockPaused = durationMs != 0;
     g_lastClockDrawnSecond = 0;
     g_lastClockStaticMinute = -1;
     lcdResetClockLayoutCache();
@@ -2265,7 +2269,7 @@ auto DisplayManager::stopGif() -> bool {
  */
 auto DisplayManager::update() -> void {
     const unsigned long nowMs = millis();
-    if (static_cast<long>(nowMs - g_nextBrightnessScheduleCheckMs) >= 0) {
+    if (Timing::due(nowMs, g_nextBrightnessScheduleCheckMs)) {
         DisplayManager::applyConfiguredBrightness();
         g_nextBrightnessScheduleCheckMs = millis() + lcdBrightnessScheduleDelayMs();
     }
@@ -2281,8 +2285,9 @@ auto DisplayManager::update() -> void {
         return;
     }
 
-    if (static_cast<long>(nowMs - g_clockPausedUntilMs) < 0) {
-        return;
+    if (g_clockPaused) {
+        if (!Timing::due(nowMs, g_clockPausedUntilMs)) return;
+        g_clockPaused = false;
     }
 
     lcdDrawClockInner();

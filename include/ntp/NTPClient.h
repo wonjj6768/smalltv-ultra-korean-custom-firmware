@@ -25,17 +25,19 @@
 class NTPClient {
    public:
     NTPClient();
-    void begin(uint32_t syncIntervalSeconds = 6 * 3600, uint8_t maxRetries = 3);
+    void begin(uint32_t syncIntervalSeconds = 3600, uint8_t maxRetries = 3);
     void loop();
     void applyConfiguration();
+    void configurationChanged();
     bool syncNow();
 
     bool lastSyncOk() const;
     time_t lastSyncTime() const;
     String lastStatus() const;
+    bool isSyncing() const { return _syncInProgress; }
 
    private:
-    uint32_t _syncIntervalSeconds = 6 * 3600;
+    uint32_t _syncIntervalSeconds = 3600;
     uint8_t _maxRetries = 3;
     time_t _lastSync = 0;
     bool _lastOk = false;
@@ -43,6 +45,11 @@ class NTPClient {
     unsigned long _nextSyncAttemptMs = 0;
     unsigned long _syncStartedMs = 0;
     bool _syncInProgress = false;
+    bool _wasConnected = false;
+    uint8_t _attempts = 0;
+    volatile uint32_t _syncNotifications = 0;
+    uint32_t _handledNotifications = 0;
+    char _serverName[254] = {};
     void startSync();
     void pollSync();
     void finishSync(bool ok, time_t now = 0);

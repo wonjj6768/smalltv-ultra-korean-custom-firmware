@@ -34,6 +34,11 @@ class Arduino_ST7789 : public Arduino_GFX {
           pixels_(static_cast<size_t>(width) * static_cast<size_t>(height), 0) {}
 
     auto begin(int32_t = GFX_NOT_DEFINED) -> bool override { return true; }
+    auto checksum() const -> uint64_t {
+        uint64_t result = 1469598103934665603ULL;
+        for (uint16_t pixel : pixels_) { result ^= pixel; result *= 1099511628211ULL; }
+        return result;
+    }
 
     auto writePixelPreclipped(int16_t x, int16_t y, uint16_t color) -> void override {
         int16_t tx = x;

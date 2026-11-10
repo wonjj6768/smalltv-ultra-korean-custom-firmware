@@ -33,6 +33,7 @@ struct WeatherInput {
     float currentHumidity = -1.0F;
     bool hasTodayHighTemperature = false;
     float todayHighTemperature = 0.0F;
+    std::string todayHighDate;
     int currentWeatherCode = -1;
     std::string timezone;
     std::string locationName;

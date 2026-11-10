@@ -14,6 +14,7 @@
 class WeatherClient {
    public:
     struct ForecastEntry {
+        bool hasTemperature = false;
         time_t timestamp = 0;
         float temperature = 0.0F;
         float rain = 0.0F;
@@ -58,7 +59,10 @@ class WeatherClient {
     void loop();
     bool refreshNow();
     void requestRefresh(unsigned long delayMs = 0);
+    void configurationChanged();
     const Snapshot& getSnapshot() const;
+    uint32_t successfulRefreshes() const { return _successfulRefreshes; }
+    uint32_t failedRefreshes() const { return _failedRefreshes; }
 
    private:
     bool fetchForecast();
@@ -71,6 +75,7 @@ class WeatherClient {
         Failed,
     };
     StepResult fetchKmaForecastStep();
+    void fetchKmaDailyHighStep();
     void finishKmaRefresh(bool ok);
 
     enum class RefreshPhase : uint8_t {
@@ -78,10 +83,17 @@ class WeatherClient {
         Resolve,
         Current,
         Forecast,
+        DailyHigh,
     };
 
     Snapshot _snapshot;
     unsigned long _nextRefreshMs = 0;
+    String _calendarDate;
+    String _highBaseKey;
+    uint8_t _failures = 0;
+    uint32_t _successfulRefreshes = 0;
+    uint32_t _failedRefreshes = 0;
+    bool _refreshRequested = false;
     RefreshPhase _refreshPhase = RefreshPhase::Idle;
     String _pendingNcstDate;
     String _pendingNcstTime;

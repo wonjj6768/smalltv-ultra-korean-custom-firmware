@@ -1,0 +1,56 @@
+#!/usr/bin/env python3
+"""Compile production firmware services against a deterministic hardware adapter."""
+from pathlib import Path
+import argparse
+import os
+import shutil
+import subprocess
+
+ROOT = Path(__file__).resolve().parents[1]
+BUILD = ROOT / '.work' / 'tests'
+
+
+def display_test(compiler):
+    host = ROOT / 'tools/host-exact'
+    gfx = ROOT / '.pio/libdeps/esp12e/GFX Library for Arduino/src'
+    if not gfx.is_dir():
+        raise SystemExit('Build the firmware first to install the GFX library needed by the display test.')
+    executable = BUILD / ('DisplayTests.exe' if os.name == 'nt' else 'DisplayTests')
+    sources = [host / 'run_display_manager_host.cpp', gfx / 'Arduino_G.cpp', gfx / 'Arduino_GFX.cpp',
+               gfx / 'canvas/Arduino_Canvas_Indexed.cpp']
+    sources += [ROOT / 'src/display' / name for name in
+                ('DisplayManager.cpp', 'ClockDashboardScene.cpp', 'ClockDigitFont.cpp', 'UiTextFont.cpp')]
+    subprocess.run([compiler, '-std=c++20', '-O2', '-D_CRT_SECURE_NO_WARNINGS', '-DHOST_EXACT=1',
+                    '-DFIRMWARE_HOST_TEST=1', '-include', str(host / 'pgmspace.h'),
+                    '-I' + str(host), '-I' + str(gfx), '-Iinclude',
+                    *map(str, sources), '-o', str(executable)], cwd=ROOT, check=True)
+    subprocess.run([str(executable), '--preset', 'clear', '--output', str(BUILD / 'display.bmp')], cwd=ROOT, check=True)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--display-only', action='store_true')
+    args = parser.parse_args()
+    BUILD.mkdir(parents=True, exist_ok=True)
+    compiler = os.environ.get('CXX') or shutil.which('clang++') or shutil.which('g++')
+    if not compiler and os.name == 'nt':
+        candidate = Path('C:/Program Files/LLVM/bin/clang++.exe')
+        if candidate.is_file():
+            compiler = str(candidate)
+    if not compiler:
+        raise SystemExit('Install a C++17 host compiler (clang++ or g++), or set CXX.')
+    if args.display_only:
+        display_test(compiler)
+        return
+    for name in ('WeatherTests', 'NtpTests', 'RuntimeTests', 'WifiTests'):
+        executable = BUILD / (name + ('.exe' if os.name == 'nt' else ''))
+        subprocess.run([compiler, '-std=c++17', '-O2', '-Wall', '-Wextra', '-Werror',
+                        '-D_CRT_SECURE_NO_WARNINGS', '-Itests/host/stubs', '-Iinclude',
+                        str(ROOT / 'tests/host' / (name + '.cpp')), '-o', str(executable)],
+                       cwd=ROOT, check=True)
+        subprocess.run([str(executable)], cwd=ROOT, check=True)
+    subprocess.run(['node', 'tests/ntp-handler.test.cjs'], cwd=ROOT, check=True)
+
+
+if __name__ == '__main__':
+    main()

@@ -55,6 +55,11 @@ class String {
         return value_.compare(value_.size() - suffixValue.size(), suffixValue.size(), suffixValue) == 0;
     }
     auto empty() const -> bool { return value_.empty(); }
+    auto substring(unsigned int start, unsigned int end = UINT32_MAX) const -> String {
+        if (start >= value_.size()) return String();
+        return String(value_.substr(start, end == UINT32_MAX ? std::string::npos : end - start));
+    }
+    auto toInt() const -> long { return std::strtol(value_.c_str(), nullptr, 10); }
     auto size() const -> size_t { return value_.size(); }
     auto std() const -> const std::string& { return value_; }
 
@@ -107,6 +112,12 @@ inline auto digitalWrite(uint8_t, uint8_t) -> void {}
 inline auto analogWrite(uint8_t, int) -> void {}
 inline auto analogWriteRange(int) -> void {}
 inline auto analogWriteFreq(int) -> void {}
+#if defined(FIRMWARE_HOST_TEST)
+extern uint64_t g_simMs;
+inline auto yield() -> void {}
+inline auto delay(unsigned long ms) -> void { g_simMs += ms; }
+inline auto millis() -> unsigned long { return static_cast<uint32_t>(g_simMs); }
+#else
 inline auto yield() -> void { std::this_thread::yield(); }
 inline auto delay(unsigned long ms) -> void { std::this_thread::sleep_for(std::chrono::milliseconds(ms)); }
 
@@ -115,3 +126,4 @@ inline auto millis() -> unsigned long {
     const auto now = std::chrono::steady_clock::now();
     return static_cast<unsigned long>(std::chrono::duration_cast<std::chrono::milliseconds>(now - start).count());
 }
+#endif

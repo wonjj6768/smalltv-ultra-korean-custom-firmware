@@ -82,6 +82,7 @@ Wi-Fi가 설정되지 않았으면 기기가 AP 모드로 시작합니다.
 
 - [플래싱 가이드](docs/flash-guide.md): 설치, 업데이트, 복구 절차
 - [개발 메모](docs/development.md): 빌드, 웹 UI, 호스트 렌더러
+- [장기 운전 개선 및 검증](docs/stability-validation.md): 시간·최고기온·통신·전력 개선, 자동 검증과 실기기 확인 절차
 - [릴리즈 체크리스트](docs/release-checklist.md): 공개 릴리즈 전 확인 순서
 
 ## 개발

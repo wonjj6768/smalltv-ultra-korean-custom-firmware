@@ -92,8 +92,8 @@ class ConfigManager {
     std::string filename;
     SecureStorage secure;
     uint8_t lcd_rotation = 0;
-    uint8_t display_brightness = 100;
-    bool display_night_brightness_enabled = false;
+    uint8_t display_brightness = 60;
+    bool display_night_brightness_enabled = true;
     uint8_t display_night_brightness = 20;
     uint8_t display_night_start_hour = 22;
     uint8_t display_night_end_hour = 7;

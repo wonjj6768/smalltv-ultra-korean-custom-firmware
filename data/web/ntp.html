@@ -8,7 +8,7 @@
     <link rel="stylesheet" href="./css/style.css?v=20260602d" />
     <script src="./js/alpinejs.min.js?v=20260602d" defer></script>
     <script src="./js/utils.js?v=20260602d"></script>
-    <script src="./js/ntpHandler.js?v=20260602d"></script>
+    <script src="./js/ntpHandler.js?v=20261111"></script>
     <script src="./js/main.js?v=20260602d"></script>
   </head>
   <body>
@@ -42,7 +42,7 @@
               <div class="metric-card">
                 <span>Result</span>
                 <strong
-                  x-text="lastOk ? 'Succeeded' : 'Failed or not performed'"
+                  x-text="syncing ? 'Syncing…' : (lastOk ? 'Succeeded' : 'Failed or not performed')"
                 ></strong>
               </div>
             </div>

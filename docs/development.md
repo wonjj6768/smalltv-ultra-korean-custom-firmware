@@ -4,6 +4,14 @@
 
 ## 빌드
 
+Windows에서는 프로젝트 내부에 Python 환경과 PlatformIO 도구를 설치하는 명령을 권장합니다. Python 3.12, 호스트 C++ 컴파일러(LLVM/clang++ 또는 g++), Node.js가 필요합니다.
+
+```powershell
+powershell -ExecutionPolicy Bypass -File tools/build.ps1 -Task All
+```
+
+테스트, 메인·파일시스템·브릿지 빌드, 패키징까지 실행합니다. 산출물과 검증 로그는 `outputs/`, 로컬 도구는 `.tools/`, 임시 파일은 `.work/`에 저장합니다. `-Task Test`, `Firmware`, `Filesystem`, `Bridge`로 개별 실행할 수 있습니다. 검증 범위와 실기기 확인 절차는 [장기 운전 검증](stability-validation.md)을 참고하세요.
+
 ```sh
 py -m platformio run
 py -m platformio run --target buildfs
@@ -19,7 +27,7 @@ py -m platformio run -d tools/bridge-firmware
 ## 웹 UI
 
 - 소스 위치: `data/web`
-- LittleFS 빌드 시 `scripts/gzip_web_assets.py`가 gzip 파일을 생성합니다.
+- LittleFS 빌드 시 `scripts/gzip_web_assets.py`가 `.pio/build/esp12e/littlefs-data`에 복사본과 gzip 파일을 생성합니다. 소스 `data/`는 변경하지 않습니다. `config.json`이 없으면 `config.example`을 빌드 복사본에서 사용합니다.
 - 웹 UI를 수정했으면 `py -m platformio run --target buildfs` 후 `littlefs.bin`을 기기에 올립니다.
 
 ## 날씨
@@ -73,6 +81,7 @@ powershell -ExecutionPolicy Bypass -File tools/host-exact/build-and-run.ps1 -Pre
 - `http://<device-ip>/api/v1/weather/config`
 - `http://<device-ip>/api/v1/weather/status`
 - `http://<device-ip>/api/v1/weather/refresh`
+- `http://<device-ip>/api/v1/system/health`
 - `http://<device-ip>/api/v1/display/brightness`
 - `http://<device-ip>/api/v1/ota/fw`
 - `http://<device-ip>/api/v1/ota/fs`

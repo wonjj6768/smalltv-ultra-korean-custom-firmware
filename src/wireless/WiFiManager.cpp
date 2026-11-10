@@ -23,6 +23,7 @@
 #include "wireless/WiFiManager.h"
 #include "config/ConfigManager.h"
 #include "display/DisplayManager.h"
+#include "runtime/Timing.h"
 
 extern ConfigManager configManager;
 
@@ -49,14 +50,39 @@ WiFiManager::WiFiManager(const char* staSsid, const char* staPass, const char* a
     : _staSsid(staSsid), _staPass(staPass), _apSsid(apSsid), _apPass(apPass) {}
 
 auto WiFiManager::begin() -> void {
+    WiFi.persistent(false);
+    WiFi.setAutoReconnect(true);
+    WiFi.setSleepMode(WIFI_MODEM_SLEEP);
     if (!startStationMode()) {
         startAccessPointMode();
     }
 
     Logger::info("Wifi active", "WiFiManager");
     Logger::info(String("Mode : " + String(_apMode ? "AP" : "STA")).c_str(), "WiFiManager");
-    Logger::info(String("SSID : " + String(_apMode ? _apSsid : _staSsid)).c_str(), "WiFiManager");
+    Logger::info(String("SSID : " + String(_apMode ? _apSsid : _staSsid.c_str())).c_str(), "WiFiManager");
     Logger::info(String("IP   : " + getIP().toString()).c_str(), "WiFiManager");
+}
+
+void WiFiManager::loop() {
+    if (isConnected()) {
+        if (_apMode) {
+            WiFi.softAPdisconnect(true);
+            WiFi.mode(WIFI_STA);
+            _apMode = false;
+            WiFi.setSleepMode(WIFI_MODEM_SLEEP);
+        }
+        _nextReconnectMs = millis() + 30000UL;
+        return;
+    }
+    if (_staSsid.isEmpty() || !Timing::due(millis(), _nextReconnectMs)) return;
+    _nextReconnectMs = millis() + 30000UL;
+    // Keep setup available while recovering from a router outage at boot.
+    if (_apMode) {
+        WiFi.mode(WIFI_AP_STA);
+        WiFi.begin(_staSsid.c_str(), _staPass.c_str());
+    } else {
+        WiFi.reconnect();
+    }
 }
 
 /**
@@ -65,8 +91,9 @@ auto WiFiManager::begin() -> void {
  * @return true if the device successfully connects to the WiFi network false otherwise
  */
 auto WiFiManager::startStationMode() -> bool {
+    if (_staSsid.isEmpty()) return false;
     WiFi.mode(WIFI_STA);
-    WiFi.begin(_staSsid, _staPass);
+    WiFi.begin(_staSsid.c_str(), _staPass.c_str());
     const unsigned long startMs = millis();
 
     Logger::info("Connecting to WiFi...", "WiFiManager");
@@ -100,9 +127,12 @@ void WiFiManager::scanNetworks(JsonArray& out) {
         obj["rssi"] = rssiVal;                                  // NOLINT(readability-misplaced-array-index)
         obj["enc"] = static_cast<int>(WiFi.encryptionType(i));  // NOLINT(readability-misplaced-array-index)
     }
+    WiFi.scanDelete();
 }
 
 auto WiFiManager::connectToNetwork(const char* ssid, const char* pass, uint32_t timeoutMs) -> bool {
+    _staSsid = ssid;
+    _staPass = pass;
     Logger::info(String("Connecting to " + String(ssid)).c_str(), "WiFiManager");
 
     constexpr int total_steps = 2;
@@ -115,7 +145,9 @@ auto WiFiManager::connectToNetwork(const char* ssid, const char* pass, uint32_t 
     DisplayManager::drawLoadingBar(static_cast<float>(step) / static_cast<float>(total_steps), LOADING_BAR_Y);
 
     WiFi.mode(WIFI_STA);
-    WiFi.begin(ssid, pass);
+    WiFi.begin(_staSsid.c_str(), _staPass.c_str());
+    WiFi.setAutoReconnect(true);
+    WiFi.setSleepMode(WIFI_MODEM_SLEEP);
 
     uint32_t start = millis();
     uint32_t lastRedraw = 0;
@@ -173,6 +205,7 @@ auto WiFiManager::startAccessPointMode() -> bool {
     WiFi.softAP(_apSsid, _apPass);
 
     _apMode = true;
+    _nextReconnectMs = millis() + 30000UL;
 
     return true;
 }

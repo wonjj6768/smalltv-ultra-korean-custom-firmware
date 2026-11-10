@@ -38,6 +38,10 @@ idf.py*
 *.bak
 
 .pio/
+.tools/
+.work/
+outputs/
+data/web/**/*.gz
 include/project_version.h
 .vscode/
 config.json

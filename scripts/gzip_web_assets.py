@@ -1,35 +1,37 @@
+"""Stage LittleFS data and gzip assets without modifying source files."""
 from pathlib import Path
 import gzip
+import shutil
+from SCons.Script import COMMAND_LINE_TARGETS
 
+Import("env")
 
-WEB_DIR = Path.cwd() / "data" / "web"
 EXTENSIONS = {".css", ".js", ".json", ".svg", ".txt"}
 MIN_SIZE = 10 * 1024
 
 
-def gzip_asset(path: Path) -> None:
-    raw = path.read_bytes()
-    gzip_path = path.with_name(path.name + ".gz")
-    compressed = gzip.compress(raw, compresslevel=9, mtime=0)
-
-    if len(raw) < MIN_SIZE or len(compressed) >= len(raw):
-        if gzip_path.exists():
-            gzip_path.unlink()
-        return
-
-    if gzip_path.exists() and gzip_path.read_bytes() == compressed:
-        return
-
-    gzip_path.write_bytes(compressed)
-
-
-def main() -> None:
-    if not WEB_DIR.exists():
-        return
-
-    for path in WEB_DIR.rglob("*"):
-        if path.is_file() and path.suffix in EXTENSIONS and not path.name.endswith(".gz"):
-            gzip_asset(path)
+def stage_filesystem():
+    project = Path(env.subst("$PROJECT_DIR")).resolve()
+    source = Path(env.subst("$PROJECT_DATA_DIR")).resolve()
+    stage = (Path(env.subst("$BUILD_DIR")) / "littlefs-data").resolve()
+    if not stage.is_relative_to(project / '.pio' / 'build') or stage == source:
+        raise RuntimeError(f"LittleFS staging must stay inside the project build directory: {stage}")
+    if stage.exists():
+        shutil.rmtree(stage)
+    shutil.copytree(source, stage, ignore=shutil.ignore_patterns('*.gz'))
+    if not (stage / 'config.json').exists():
+        shutil.copyfile(source / 'config.example', stage / 'config.json')
+    for path in (stage / 'web').rglob('*'):
+        if not path.is_file() or path.suffix not in EXTENSIONS:
+            continue
+        raw = path.read_bytes()
+        if len(raw) < MIN_SIZE:
+            continue
+        compressed = gzip.compress(raw, compresslevel=9, mtime=0)
+        if len(compressed) < len(raw):
+            path.with_name(path.name + '.gz').write_bytes(compressed)
+    env.Replace(PROJECT_DATA_DIR=str(stage))
 
 
-main()
+if any(target in COMMAND_LINE_TARGETS for target in ('buildfs', 'uploadfs', 'uploadfsota')):
+    stage_filesystem()

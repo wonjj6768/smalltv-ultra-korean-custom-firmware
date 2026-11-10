@@ -36,6 +36,7 @@
 #include "wireless/WiFiManager.h"
 #include "ntp/NTPClient.h"
 #include "weather/WeatherClient.h"
+#include "runtime/SystemHealth.h"
 
 extern ConfigManager configManager;
 extern WiFiManager* wifiManager;
@@ -275,6 +276,7 @@ void registerApiEndpoints(Webserver* webserver) {
     // @openapi {get} /system/version version=v1 group=System summary="Get firmware version" requiresAuth=true
     // responses=200:application/json,401:application/json
     webserver->raw().on("/api/v1/system/version", HTTP_GET, [webserver]() { handleSystemVersion(webserver); });
+    webserver->raw().on("/api/v1/system/health", HTTP_GET, [webserver]() { handleSystemHealth(webserver); });
 
     webserver->raw().on("/api/v1/system/update-available", HTTP_POST,
                         [webserver]() { handleSystemUpdateAvailableSet(webserver); });
@@ -738,6 +740,34 @@ void handleSystemVersion(Webserver* webserver) {
     webserver->raw().send(HTTP_CODE_OK, "application/json", json);
 }
 
+void handleSystemHealth(Webserver* webserver) {
+    if (!requireBearerToken(webserver)) return;
+    JsonDocument doc;
+    doc["uptime_seconds"] = SystemHealth::uptimeSeconds();
+    doc["free_heap"] = ESP.getFreeHeap();
+    doc["minimum_free_heap"] = SystemHealth::minimumHeap();
+    doc["max_free_block"] = ESP.getMaxFreeBlockSize();
+    doc["minimum_max_free_block"] = SystemHealth::minimumBlock();
+    doc["heap_fragmentation_percent"] = ESP.getHeapFragmentation();
+    doc["longest_service_ms"] = SystemHealth::longestServiceMs();
+    doc["reset_reason"] = ESP.getResetReason();
+    doc["cpu_mhz"] = ESP.getCpuFreqMHz();
+    doc["wifi_modem_sleep"] = WiFi.getSleepMode() == WIFI_MODEM_SLEEP;
+    doc["wifi_connected"] = WiFiManager::isConnected();
+    if (ntpClient != nullptr) {
+        doc["last_ntp_sync"] = ntpClient->lastSyncTime();
+        doc["ntp_syncing"] = ntpClient->isSyncing();
+    }
+    if (weatherClient != nullptr) {
+        doc["weather_successes"] = weatherClient->successfulRefreshes();
+        doc["weather_failures"] = weatherClient->failedRefreshes();
+    }
+    String json;
+    serializeJson(doc, json);
+    setCorsHeaders(webserver);
+    webserver->raw().send(HTTP_CODE_OK, "application/json", json);
+}
+
 void handleSystemUpdateAvailableSet(Webserver* webserver) {
     if (!requireBearerToken(webserver)) {
         return;
@@ -783,8 +813,10 @@ void handleNtpSync(Webserver* webserver) {
         return;
     }
 
-    bool syncOk = ntpClient->syncNow();
-    doc["status"] = syncOk ? "ok" : "error";
+    const bool accepted = ntpClient->syncNow();
+    doc["status"] = accepted ? "queued" : "error";
+    doc["syncing"] = ntpClient->isSyncing();
+    doc["lastOk"] = ntpClient->lastSyncOk();
     doc["lastStatus"] = ntpClient->lastStatus();
     doc["lastSyncTime"] = ntpClient->lastSyncTime();
 
@@ -818,6 +850,7 @@ void handleNtpStatus(Webserver* webserver) {
     }
 
     doc["lastOk"] = ntpClient->lastSyncOk();
+    doc["syncing"] = ntpClient->isSyncing();
     doc["lastStatus"] = ntpClient->lastStatus();
     doc["lastSyncTime"] = ntpClient->lastSyncTime();
 
@@ -934,8 +967,7 @@ void handleNtpConfigSet(Webserver* webserver) {
     webserver->raw().send(HTTP_CODE_OK, "application/json", json);
 
     if (ntpClient != nullptr) {
-        ntpClient->applyConfiguration();
-        ntpClient->syncNow();
+        ntpClient->configurationChanged();
     }
 
     DisplayManager::pauseClock(0);
@@ -1487,8 +1519,8 @@ void handleWeatherConfigSet(Webserver* webserver) {
     setCorsHeaders(webserver);
     webserver->raw().send(HTTP_CODE_OK, "application/json", json);
 
-    if (weatherClient != nullptr && enabled) {
-        weatherClient->requestRefresh();
+    if (weatherClient != nullptr) {
+        weatherClient->configurationChanged();
     }
 
     if (configManager.isClockEnabled() || configManager.isWeatherEnabled()) {
