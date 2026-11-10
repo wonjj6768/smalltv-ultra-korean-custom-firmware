@@ -38,6 +38,8 @@
 #include "ntp/NTPClient.h"
 #include "weather/WeatherClient.h"
 #include "runtime/SystemHealth.h"
+#include "runtime/Timing.h"
+#include "weather/KmaKeyValidation.h"
 
 extern ConfigManager configManager;
 extern WiFiManager* wifiManager;
@@ -1236,109 +1238,33 @@ static auto kmaValidateVilageDateTime(String& baseDate, String& baseTime) -> boo
     return true;
 }
 
-static auto readKmaValidateLine(WiFiClient& client, unsigned long timeoutMs = 1800UL) -> String {
-    String line;
-    line.reserve(96);
-    const unsigned long startedMs = millis();
-    while (millis() - startedMs < timeoutMs && (client.connected() || client.available())) {
-        while (client.available()) {
-            const char c = static_cast<char>(client.read());
-            if (c == '\n') {
-                line.trim();
-                return line;
-            }
-            if (line.length() < 120) {
-                line += c;
-            }
-        }
-        delay(1);
-        yield();
-    }
-    line.trim();
-    return line;
-}
-
-static void skipKmaValidateHeaders(WiFiClient& client) {
-    const unsigned long startedMs = millis();
-    String line;
-    line.reserve(64);
-    while (millis() - startedMs < 1800UL && (client.connected() || client.available())) {
-        if (!client.available()) {
-            delay(1);
-            yield();
-            continue;
-        }
-        const char c = static_cast<char>(client.read());
-        if (c != '\n') {
-            if (line.length() < 96) {
-                line += c;
-            }
-            continue;
-        }
-        line.trim();
-        if (line.length() == 0) {
-            return;
-        }
-        line = "";
-    }
-}
-
-static auto readKmaValidateBody(WiFiClient& client) -> String {
-    String body;
-    body.reserve(512);
-    const unsigned long startedMs = millis();
-    while (millis() - startedMs < 3000UL && (client.connected() || client.available())) {
-        while (client.available()) {
-            const char c = static_cast<char>(client.read());
-            if (body.length() < 900) {
-                body += c;
-            }
-        }
-        delay(1);
-        yield();
-    }
-    return body;
-}
-
-static auto extractKmaJsonString(const String& body, const char* key) -> String {
-    const String pattern = String("\"") + key + "\":\"";
-    const int start = body.indexOf(pattern);
-    if (start < 0) {
-        return "";
-    }
-    const int valueStart = start + pattern.length();
-    const int end = body.indexOf('"', valueStart);
-    if (end < 0) {
-        return "";
-    }
-    return body.substring(valueStart, end);
+static void serviceKmaValidation() {
+    static uint32_t lastServiceMs = 0;
+    const uint32_t now = millis();
+    if (Timing::elapsed(now, lastServiceMs) < 32) return;
+    lastServiceMs = now;
+    DisplayManager::update();
+    delay(1);
 }
 
 static auto validateKmaPath(const String& path, String& statusLine, String& resultCode, String& resultMsg) -> bool {
     WiFiClient client;
     client.setTimeout(3000);
-    if (!client.connect(KMA_VALIDATE_HOST, KMA_VALIDATE_PORT)) {
-        statusLine = "connect failed";
-        resultCode = "";
-        resultMsg = "KMA connect failed";
+    IPAddress address;
+    if (WiFi.hostByName(KMA_VALIDATE_HOST, address, 3000) != 1 || !client.connect(address, KMA_VALIDATE_PORT)) {
+        statusLine = "connect failed"; resultCode = ""; resultMsg = "KMA connect failed";
         return false;
     }
-
     client.print(F("GET "));
     client.print(path);
     client.print(F(" HTTP/1.0\r\nHost: "));
     client.print(KMA_VALIDATE_HOST);
     client.print(F("\r\nUser-Agent: SmallTVUltraKoreanCustomFirmware/1.0\r\nAccept-Encoding: identity\r\nConnection: close\r\n\r\n"));
-
-    statusLine = readKmaValidateLine(client);
-    skipKmaValidateHeaders(client);
-    const String body = readKmaValidateBody(client);
+    const auto result = readKmaKeyValidation(client, serviceKmaValidation);
     client.stop();
-
-    resultCode = extractKmaJsonString(body, "resultCode");
-    resultMsg = extractKmaJsonString(body, "resultMsg");
-    const bool httpOk = statusLine.startsWith("HTTP/1.1 200") || statusLine.startsWith("HTTP/1.0 200");
-    return httpOk && resultCode == "00";
+    statusLine = result.httpStatus ? String("HTTP ") + String(result.httpStatus) : String("No valid HTTP response");
+    resultCode = result.resultCode; resultMsg = result.resultMessage;
+    return result.valid;
 }
 
 void handleWeatherConfigGet(Webserver* webserver) {

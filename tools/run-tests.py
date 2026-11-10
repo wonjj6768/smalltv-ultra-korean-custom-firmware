@@ -57,12 +57,14 @@ def main():
         subprocess.run(['node', f'tests/{script}.test.cjs'], cwd=ROOT, check=True)
     json_headers = ROOT / '.pio/libdeps/esp12e/ArduinoJson/src'
     if json_headers.is_dir():
-        executable = BUILD / ('ConfigTests.exe' if os.name == 'nt' else 'ConfigTests')
-        subprocess.run([compiler, '-std=c++17', '-O2', '-Wall', '-Wextra', '-Werror',
-                        '-D_CRT_SECURE_NO_WARNINGS', '-DARDUINOJSON_ENABLE_ARDUINO_STRING=1',
-                        '-Itests/config-stubs', '-Iinclude', '-I' + str(json_headers), '-Itools/host-exact',
-                        str(ROOT / 'tests/host/ConfigTests.cpp'), '-o', str(executable)], cwd=ROOT, check=True)
-        subprocess.run([str(executable)], cwd=ROOT, check=True)
+        for name in ('ConfigTests', 'KmaValidationTests'):
+            executable = BUILD / (name + ('.exe' if os.name == 'nt' else ''))
+            subprocess.run([compiler, '-std=c++17', '-O2', '-Wall', '-Wextra', '-Werror',
+                            '-D_CRT_SECURE_NO_WARNINGS', '-DARDUINOJSON_ENABLE_ARDUINO_STRING=1',
+                            '-Itests/config-stubs', '-Iinclude', '-I' + str(json_headers),
+                            '-Itests/host/stubs', '-Itools/host-exact',
+                            str(ROOT / 'tests/host' / (name + '.cpp')), '-o', str(executable)], cwd=ROOT, check=True)
+            subprocess.run([str(executable)], cwd=ROOT, check=True)
     else:
         raise SystemExit('Config integration tests require ArduinoJson: build the firmware, then rerun tests.')
     for name in ('OtaBackendTests', 'OtaControllerTests'):

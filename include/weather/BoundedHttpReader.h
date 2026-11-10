@@ -21,11 +21,15 @@ class BoundedHttpReader {
 
     bool begin() {
         char line[192];
-        if (!readLine(line, sizeof(line)) ||
-            (strncmp(line, "HTTP/1.0 200", 12) != 0 && strncmp(line, "HTTP/1.1 200", 12) != 0) ||
-            (line[12] != ' ' && line[12] != '\0')) {
-            return fail();
+        if (!readLine(line, sizeof(line))) return fail();
+        const size_t length = strlen(line);
+        if (length >= 12 &&
+            (strncmp(line, "HTTP/1.0 ", 9) == 0 || strncmp(line, "HTTP/1.1 ", 9) == 0) &&
+            isdigit(static_cast<unsigned char>(line[9])) && isdigit(static_cast<unsigned char>(line[10])) &&
+            isdigit(static_cast<unsigned char>(line[11])) && (length == 12 || line[12] == ' ')) {
+            _statusCode = (line[9] - '0') * 100 + (line[10] - '0') * 10 + line[11] - '0';
         }
+        if (_statusCode != 200) return fail();
         while (readLine(line, sizeof(line))) {
             if (line[0] == '\0') {
                 _headersRead = true;
@@ -79,6 +83,16 @@ class BoundedHttpReader {
         return !_failed && _headersRead &&
                (_contentLength >= 0 ? _bodyBytes == static_cast<size_t>(_contentLength) : _eof);
     }
+    uint16_t statusCode() const { return _statusCode; }
+    size_t readBytes(char* buffer, size_t capacity) {
+        size_t count = 0;
+        while (count < capacity) {
+            const int value = read();
+            if (value < 0) break;
+            buffer[count++] = static_cast<char>(value);
+        }
+        return count;
+    }
 
    private:
     bool fail() { _failed = true; return false; }
@@ -120,6 +134,7 @@ class BoundedHttpReader {
     size_t _headerBytes = 0;
     size_t _bodyBytes = 0;
     int _contentLength = -1;
+    uint16_t _statusCode = 0;
     bool _headersRead = false;
     bool _failed = false;
     bool _eof = false;
