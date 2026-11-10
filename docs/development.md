@@ -36,6 +36,7 @@ py -m platformio run -d tools/bridge-firmware
 
 - 소스 위치: `data/web`
 - LittleFS 빌드 시 `scripts/gzip_web_assets.py`가 `.pio/build/esp12e/littlefs-data`에 복사본과 gzip 파일을 생성합니다. 소스 `data/`는 변경하지 않습니다. `config.json`이 없으면 `config.example`을 빌드 복사본에서 사용합니다.
+- 빌드 복사본의 HTML에는 로컬 JS·CSS 내용의 SHA-256으로 `v` 주소를 자동 생성합니다. 같은 날 같은 크기로 파일을 수정해도 이전 브라우저 캐시를 사용하지 않으며, 내용이 같으면 기존 캐시를 재사용합니다. 수동 날짜 버전을 올릴 필요는 없습니다. 최종 이미지 검증은 LittleFS를 임시로 풀어 실제 파일과 URL 버전이 일치하는지도 확인합니다.
 - 웹 UI를 수정했으면 `py -m platformio run --target buildfs` 후 `littlefs.bin`을 기기에 올립니다.
 
 ## 날씨

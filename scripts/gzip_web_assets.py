@@ -2,6 +2,7 @@
 from pathlib import Path
 import gzip
 import shutil
+import runpy
 from SCons.Script import COMMAND_LINE_TARGETS
 
 Import("env")
@@ -21,6 +22,9 @@ def stage_filesystem():
     shutil.copytree(source, stage, ignore=shutil.ignore_patterns('*.gz'))
     if not (stage / 'config.json').exists():
         shutil.copy2(source / 'config.example', stage / 'config.json')
+    fingerprint = runpy.run_path(str(project / 'tools/web_assets.py'))['fingerprint_web_assets']
+    result = fingerprint(stage / 'web')
+    print(f'[web_assets] Content-versioned {result["references"]} references to {result["assets"]} assets')
     for path in (stage / 'web').rglob('*'):
         if not path.is_file() or path.suffix not in EXTENSIONS:
             continue

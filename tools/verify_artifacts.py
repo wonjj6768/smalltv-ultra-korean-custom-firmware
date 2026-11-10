@@ -7,6 +7,7 @@ import hashlib
 import json
 import struct
 from bootloader import MARKER as BOOTLOADER_MARKER
+from verify_web_filesystem import verify_web_filesystem
 
 ROOT = Path(__file__).resolve().parents[1]
 MARKER = b'SMALLTV_PERSONAL_WIFI_V1'
@@ -61,6 +62,7 @@ def verify(directory, personal=False):
     require(len(raw) == 2072576 and raw[8:16] == b'littlefs', 'Invalid LittleFS image')
     version, block, count = struct.unpack_from('<III', raw, 20)
     require(version >> 16 == 2 and block == 8192 and block * count == len(raw), 'Incorrect LittleFS geometry')
+    web_versions = verify_web_filesystem(directory / 'littlefs.bin')
     capacity = 0x200000 - ((len(main) + 4095) & ~4095) - 4096
     require(max(len(main), len(compressed)) < capacity, 'Images do not fit the new firmware staging area')
     for relative in ('recovery.html', 'js/otaIntegrity.js', 'js/otaUploadHandler.js'):
@@ -81,7 +83,8 @@ def verify(directory, personal=False):
     result = {'profile': 'personal-wifi' if personal else 'standard', 'firmwareBytes': len(main),
               'bridgeBytes': len(bridge), 'filesystemBytes': len(raw), 'compressedFilesystemBytes': len(compressed),
               'stagingBytes': capacity, 'checksums': 'passed', 'firmwareCrc': 'passed', 'fixedBootloader': 'present',
-              'embeddedRecovery': 'passed', 'profileSeparation': 'passed' if personal else 'standard'}
+              'embeddedRecovery': 'passed', 'webAssetVersions': web_versions,
+              'profileSeparation': 'passed' if personal else 'standard'}
     print(json.dumps(result, ensure_ascii=False))
     return result
 
