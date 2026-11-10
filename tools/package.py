@@ -8,6 +8,7 @@ import json
 import re
 import shutil
 import subprocess
+import sys
 from verify_artifacts import verify
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -17,6 +18,8 @@ FILES = {
     'littlefs.bin': '.pio/build/esp12e/littlefs.bin',
     'bridge-firmware.bin': 'tools/bridge-firmware/.pio/build/esp12e-bridge/firmware.bin',
     'debug/firmware.elf': '.pio/build/esp12e/firmware.elf',
+    'debug/bootloader.elf': '.pio/build/esp12e/bootloader/eboot.elf',
+    'debug/bootloader-LICENSE.txt': '.pio/build/esp12e/bootloader/LICENSE',
 }
 
 
@@ -28,6 +31,8 @@ def main():
     if args.personal:
         files['firmware.bin'] = '.pio/build/esp12e-personal/firmware.bin'
         files['debug/firmware.elf'] = '.pio/build/esp12e-personal/firmware.elf'
+        files['debug/bootloader.elf'] = '.pio/build/esp12e-personal/bootloader/eboot.elf'
+        files['debug/bootloader-LICENSE.txt'] = '.pio/build/esp12e-personal/bootloader/LICENSE'
     for source in files.values():
         if not (ROOT / source).is_file():
             raise SystemExit(f'Missing build output: {source}')
@@ -42,6 +47,10 @@ def main():
     marker = b'SMALLTV_PERSONAL_WIFI_V1'
     if (marker in image) != args.personal:
         raise SystemExit('Selected firmware profile does not match the package profile.')
+    # A failed/restarted package must not leave an older success report beside
+    # newly copied images. Only publish readiness after all final-image checks.
+    report = OUTPUT / 'verification/artifact-integrity.json'
+    report.unlink(missing_ok=True)
     checksums = []
     for name, source in files.items():
         target = OUTPUT / name
@@ -54,15 +63,19 @@ def main():
     (OUTPUT / 'littlefs.bin.gz').write_bytes(compressed)
     checksums.append(f'{hashlib.sha256(compressed).hexdigest()}  littlefs.bin.gz\n')
     (OUTPUT / 'SHA256SUMS.txt').write_text(''.join(checksums), encoding='ascii')
-    elf_checksum = hashlib.sha256((OUTPUT / 'debug/firmware.elf').read_bytes()).hexdigest()
-    (OUTPUT / 'debug/SHA256SUMS.txt').write_text(f'{elf_checksum}  firmware.elf\n', encoding='ascii')
+    debug_checksums = ''.join(f'{hashlib.sha256((OUTPUT / name).read_bytes()).hexdigest()}  {Path(name).name}\n'
+                              for name in files if name.startswith('debug/'))
+    (OUTPUT / 'debug/SHA256SUMS.txt').write_text(debug_checksums, encoding='ascii')
     verification = verify(OUTPUT, args.personal)
     subprocess.run(['node', 'tests/built-images.test.cjs', str(OUTPUT)], cwd=ROOT, check=True)
+    subprocess.run([sys.executable, 'tools/test_bootloader.py', '--images', str(OUTPUT)], cwd=ROOT, check=True)
+    verification['bootloaderSimulation'] = 'passed'
     verification['version'] = version
     verification['sourceCommit'] = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=ROOT, text=True).strip()
     (OUTPUT / 'verification').mkdir(exist_ok=True)
-    (OUTPUT / 'verification/artifact-integrity.json').write_text(
-        json.dumps(verification, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
+    temporary_report = report.with_suffix('.tmp')
+    temporary_report.write_text(json.dumps(verification, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
+    temporary_report.replace(report)
     shutil.copyfile(ROOT / 'docs/stability-validation.md', OUTPUT / 'validation.md')
     profile = json.loads((ROOT / '.private/wifi.json').read_text(encoding='utf-8-sig')) if args.personal else {}
     profile_note = f'개인용 고정 Wi-Fi 빌드 / SSID: {profile["ssid"]}\n' if args.personal else '일반 Wi-Fi 설정 빌드\n'

@@ -30,6 +30,8 @@ py -m platformio run -d tools/bridge-firmware
 
 `scripts/gfx_flash_tables.py`는 GFX 1.6.9의 데이터 버스 소스 한 개에 빌드 폴더의 대체 헤더를 적용합니다. `tools/gfx_flash_tables.py`가 원본 표의 숫자를 유지한 채 플래시 접근자로 감싸며, 라이브러리 원본은 그대로 둡니다. 버전이나 입력 헤더가 바뀌면 어댑터와 전체 색상 동등성 테스트를 검토해야 합니다. `ram_guard.py`는 정적 RAM과 링크된 표의 플래시 주소를 확인합니다.
 
+`scripts/bootloader.py`는 설치된 SDK를 수정하지 않고 빌드 폴더에서 eboot를 다시 빌드해 메인·브릿지 이미지에 포함합니다. `tools/bootloader.py`는 ESP8266 Arduino 3.1.2의 원본 SHA-256을 확인하고, 파일시스템 복사 후 프로그램 시작 주소를 0으로 지정합니다. watchdog 재활성화도 ROM API의 인자를 전달합니다. `python tools/test_bootloader.py`는 패키징된 실제 이미지와 SDK gzip 해제기를 사용해 원본의 잘못된 부팅 주소를 재현하고, 수정본의 복사·부팅 주소·설정 저널 보존·복사 실패 후 프로그램 복귀를 검사합니다. 최종 이미지 검증은 수정된 부트로더 식별자도 확인합니다.
+
 ## 웹 UI
 
 - 소스 위치: `data/web`

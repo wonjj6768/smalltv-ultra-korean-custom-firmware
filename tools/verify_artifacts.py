@@ -6,6 +6,7 @@ import gzip
 import hashlib
 import json
 import struct
+from bootloader import MARKER as BOOTLOADER_MARKER
 
 ROOT = Path(__file__).resolve().parents[1]
 MARKER = b'SMALLTV_PERSONAL_WIFI_V1'
@@ -51,6 +52,8 @@ def verify(directory, personal=False):
     require(seen == names, 'Incomplete artifact checksum list')
     main = firmware(directory / 'firmware.bin')
     bridge = firmware(directory / 'bridge-firmware.bin')
+    require(BOOTLOADER_MARKER in main[:4096] and BOOTLOADER_MARKER in bridge[:4096],
+            'The fixed SmallTV bootloader is missing. Rebuild main and bridge firmware.')
     require((MARKER in main) == personal and MARKER not in bridge, 'Incorrect firmware profile')
     raw = (directory / 'littlefs.bin').read_bytes()
     compressed = (directory / 'littlefs.bin.gz').read_bytes()
@@ -77,7 +80,7 @@ def verify(directory, personal=False):
                     'Personal credentials were found in a shared image')
     result = {'profile': 'personal-wifi' if personal else 'standard', 'firmwareBytes': len(main),
               'bridgeBytes': len(bridge), 'filesystemBytes': len(raw), 'compressedFilesystemBytes': len(compressed),
-              'stagingBytes': capacity, 'checksums': 'passed', 'firmwareCrc': 'passed',
+              'stagingBytes': capacity, 'checksums': 'passed', 'firmwareCrc': 'passed', 'fixedBootloader': 'present',
               'embeddedRecovery': 'passed', 'profileSeparation': 'passed' if personal else 'standard'}
     print(json.dumps(result, ensure_ascii=False))
     return result
