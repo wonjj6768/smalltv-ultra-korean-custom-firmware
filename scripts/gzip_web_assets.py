@@ -20,7 +20,7 @@ def stage_filesystem():
         shutil.rmtree(stage)
     shutil.copytree(source, stage, ignore=shutil.ignore_patterns('*.gz'))
     if not (stage / 'config.json').exists():
-        shutil.copyfile(source / 'config.example', stage / 'config.json')
+        shutil.copy2(source / 'config.example', stage / 'config.json')
     for path in (stage / 'web').rglob('*'):
         if not path.is_file() or path.suffix not in EXTENSIONS:
             continue

@@ -1,4 +1,5 @@
 #include <cstdlib>
+#include <cstdio>
 #include <filesystem>
 #include <iostream>
 #include <string>
@@ -17,6 +18,7 @@ bool g_legacyUpdateModeEnabled = false;
 const char* AP_SSID = "GeekMagic";
 std::time_t g_hostNow = 0;
 #if defined(FIRMWARE_HOST_TEST)
+#include "../../tests/host/AllocationTracker.h"
 uint64_t g_simMs = 0;
 #endif
 
@@ -396,6 +398,43 @@ int main(int argc, char** argv) {
     }
     std::cout << "PASS production display OTA suppression/resume (20 cycles)\n";
     std::cout << "PASS production display 25-day/pause/rollover framebuffer checks\n";
+    const int soakDays = std::stoi(parseArg(argc, argv, "--soak-days", "0"));
+    if (soakDays > 0) {
+        assertFrame(soakDays <= 365, "soak days must be at most 365");
+        g_simMs = 0;
+        g_hostNow = presetTimestamp("clear");
+        size_t baselineBytes = 0, baselineCount = 0, peakBytes = 0;
+        auto previousDay = surface->checksum();
+        for (int day = 0; day < 7 + soakDays; ++day) {
+            for (int minute = 0; minute < 1440; ++minute) {
+                g_hostNow += 60; g_simMs += 60000;
+                if (minute % 15 == 0) {
+                    applyWeatherPreset(weather.mutableSnapshot(), "clear", g_hostNow);
+                    DisplayManager::invalidateWeather();
+                }
+                DisplayManager::update();
+            }
+            const auto frameNow = surface->checksum();
+            assertFrame(frameNow != previousDay, "daily clock/date framebuffer must keep changing");
+            previousDay = frameNow;
+            const size_t live = HostAllocations::outstandingBytes();
+            if (day == 6) {
+                baselineBytes = peakBytes = live;
+                baselineCount = HostAllocations::outstandingCount();
+            }
+            if (day >= 7) {
+                peakBytes = std::max(peakBytes, live);
+                assertFrame(live <= baselineBytes + 256, "display object memory must stay bounded after warmup");
+                assertFrame(HostAllocations::outstandingCount() <= baselineCount + 4, "display live allocations must stay bounded");
+            }
+            if (day == 6 || (day + 1) % 10 == 0) {
+                std::printf("  display day %d: %zu live C++ bytes, %zu objects\n", day + 1, live, HostAllocations::outstandingCount());
+                std::fflush(stdout);
+            }
+        }
+        std::printf("PASS production display %d-day soak + 7-day warmup: baseline=%zu peak=%zu final=%zu C++ bytes\n",
+                    soakDays, baselineBytes, peakBytes, HostAllocations::outstandingBytes());
+    }
 #endif
     if (surface == nullptr || !surface->saveBMP(outputPath)) {
         std::cerr << "Failed to save BMP to " << outputPath << '\n';

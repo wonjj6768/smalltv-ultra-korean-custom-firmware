@@ -71,6 +71,8 @@ powershell -ExecutionPolicy Bypass -File tools/host-exact/build-and-run.ps1 -Pre
 - `aq-korea`
 - `fallback-text`
 
+실제 화면의 장기 객체 수명 검증은 `python tools/run-tests.py --display-soak`로 실행합니다. 7일 준비 후 65일의 분 단위 갱신·날짜 변경·`millis()` 넘침을 진행하고 C++ 할당이 계속 늘지 않는지 확인합니다. 추적기는 호스트 테스트에만 연결됩니다.
+
 ## 폰트
 
 - 시계 숫자는 포함된 `Rajdhani-Bold.ttf`를 사용합니다.

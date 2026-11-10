@@ -11,26 +11,28 @@ ROOT = Path(__file__).resolve().parents[1]
 BUILD = ROOT / '.work' / 'tests'
 
 
-def display_test(compiler):
+def display_test(compiler, soak_days=0):
     host = ROOT / 'tools/host-exact'
     gfx = ROOT / '.pio/libdeps/esp12e/GFX Library for Arduino/src'
     if not gfx.is_dir():
         raise SystemExit('Build the firmware first to install the GFX library needed by the display test.')
     executable = BUILD / ('DisplayTests.exe' if os.name == 'nt' else 'DisplayTests')
     sources = [host / 'run_display_manager_host.cpp', gfx / 'Arduino_G.cpp', gfx / 'Arduino_GFX.cpp',
-               gfx / 'canvas/Arduino_Canvas_Indexed.cpp']
+               gfx / 'canvas/Arduino_Canvas_Indexed.cpp', ROOT / 'tests/host/AllocationTracker.cpp']
     sources += [ROOT / 'src/display' / name for name in
                 ('DisplayManager.cpp', 'ClockDashboardScene.cpp', 'ClockDigitFont.cpp', 'UiTextFont.cpp')]
     subprocess.run([compiler, '-std=c++20', '-O2', '-D_CRT_SECURE_NO_WARNINGS', '-DHOST_EXACT=1',
                     '-DFIRMWARE_HOST_TEST=1', '-include', str(host / 'pgmspace.h'),
                     '-I' + str(host), '-I' + str(gfx), '-Iinclude',
                     *map(str, sources), '-o', str(executable)], cwd=ROOT, check=True)
-    subprocess.run([str(executable), '--preset', 'clear', '--output', str(BUILD / 'display.bmp')], cwd=ROOT, check=True)
+    subprocess.run([str(executable), '--preset', 'clear', '--soak-days', str(soak_days),
+                    '--output', str(BUILD / 'display.bmp')], cwd=ROOT, check=True)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--display-only', action='store_true')
+    parser.add_argument('--display-soak', action='store_true', help='Track production display allocations over 65 simulated days')
     args = parser.parse_args()
     BUILD.mkdir(parents=True, exist_ok=True)
     # Compiler/linker scratch files must stay in the project, including direct runs.
@@ -44,8 +46,8 @@ def main():
             compiler = str(candidate)
     if not compiler:
         raise SystemExit('Install a C++17 host compiler (clang++ or g++), or set CXX.')
-    if args.display_only:
-        display_test(compiler)
+    if args.display_only or args.display_soak:
+        display_test(compiler, 65 if args.display_soak else 0)
         return
     for name in ('WeatherTests', 'NtpTests', 'RuntimeTests', 'WifiTests', 'OtaTests', 'JournalTests'):
         executable = BUILD / (name + ('.exe' if os.name == 'nt' else ''))

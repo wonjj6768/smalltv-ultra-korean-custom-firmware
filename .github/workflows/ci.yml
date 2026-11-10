@@ -55,8 +55,8 @@ jobs:
           cp .pio/build/esp12e/littlefs.bin artifacts/release/littlefs.bin
           python -c "from pathlib import Path; import gzip; p = Path('artifacts/release/littlefs.bin'); p.with_suffix('.bin.gz').write_bytes(gzip.compress(p.read_bytes(), compresslevel=9, mtime=0))"
 
-      - name: Test production display timers and framebuffer
-        run: python tools/run-tests.py --display-only
+      - name: Test production display timers, framebuffer and long-run allocations
+        run: python tools/run-tests.py --display-soak
 
       - name: Build OTA bridge firmware
         run: |
