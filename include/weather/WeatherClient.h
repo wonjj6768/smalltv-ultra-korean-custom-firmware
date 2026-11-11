@@ -78,6 +78,7 @@ class WeatherClient {
     };
     StepResult fetchKmaForecastStep();
     void fetchKmaDailyHighStep();
+    void scheduleDailyHighRetry();
     void finishKmaRefresh(bool ok);
 
     enum class RefreshPhase : uint8_t {
@@ -86,11 +87,15 @@ class WeatherClient {
         Current,
         Forecast,
         DailyHigh,
+        DailyHighRetry,
     };
 
     Snapshot _snapshot;
     unsigned long _nextRefreshMs = 0;
     uint32_t _lastSuccessfulRefreshMs = 0;
+    uint32_t _nextDailyHighRetryMs = 0;
+    bool _dailyHighRetryPending = false;
+    uint8_t _dailyHighFailures = 0;
     String _calendarDate;
     String _highBaseKey;
     uint8_t _failures = 0;

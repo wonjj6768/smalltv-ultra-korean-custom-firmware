@@ -42,6 +42,8 @@ static constexpr unsigned long KMA_DNS_CACHE_TTL_MS = 6UL * 60UL * 60UL * 1000UL
 static constexpr uint32_t KMA_DNS_TIMEOUT_MS = 3000;
 static constexpr time_t KMA_SKY_CACHE_MAX_AGE_SECONDS = 90L * 60L;
 static constexpr uint32_t WEATHER_STALE_AFTER_MS = 90UL * 60UL * 1000UL;
+static constexpr uint32_t WEATHER_DAILY_HIGH_RETRY_MS = 5UL * 60UL * 1000UL;
+static constexpr uint32_t KMA_CONNECT_TIMEOUT_MS = 1500;
 
 static void serviceWatchdog() {
     static uint32_t lastServiceMs = 0;
@@ -478,8 +480,9 @@ static bool fetchKmaDailyHighTemperature(const IPAddress& address,
                         "&authKey=" + apiKey;
 
     WiFiClient client;
-    client.setTimeout(800);
+    client.setTimeout(KMA_CONNECT_TIMEOUT_MS);
     if (!client.connect(address, KMA_API_PORT)) {
+        Logger::warn("KMA TMX connect failed", TAG);
         return false;
     }
 
@@ -493,6 +496,13 @@ static bool fetchKmaDailyHighTemperature(const IPAddress& address,
 
     BoundedHttpReader response(client, serviceWatchdog);
     const bool parsed = response.begin() && parseKmaDailyHighStream(response, todayDate, todayHighTemperature, highDate);
+    if (!parsed) {
+        char warning[96];
+        snprintf(warning, sizeof(warning), "KMA TMX HTTP %u, %u bytes, %lums, %s", response.statusCode(),
+                 static_cast<unsigned>(response.bodyBytes()), static_cast<unsigned long>(response.elapsedMs()),
+                 response.complete() ? "invalid/missing TMX" : response.errorName());
+        Logger::warn(warning, TAG);
+    }
     client.stop();
     serviceWatchdog();
     return parsed;
@@ -539,6 +549,8 @@ WeatherClient::WeatherClient() = default;
 void WeatherClient::begin() {
     _snapshot = Snapshot{};
     _lastSuccessfulRefreshMs = 0;
+    _dailyHighRetryPending = false;
+    _dailyHighFailures = 0;
     _snapshot.status = "weather idle";
     _nextRefreshMs = millis() + WEATHER_INITIAL_RETRY_MS;
 }
@@ -553,6 +565,8 @@ void WeatherClient::loop() {
             _snapshot.todayHighTemperature = 0.0F;
             _snapshot.todayHighDate = "";
             _highBaseKey = "";
+            _dailyHighRetryPending = false;
+            _dailyHighFailures = 0;
             _refreshPhase = RefreshPhase::Idle;
             _snapshot.fetching = false;
             _nextRefreshMs = millis();
@@ -588,6 +602,18 @@ void WeatherClient::loop() {
     const unsigned long nowMs = millis();
     if (Timing::due(nowMs, _nextRefreshMs)) {
         fetchForecast();
+    } else if (_dailyHighRetryPending && Timing::due(nowMs, _nextDailyHighRetryMs)) {
+        if (nowKst.tm_year + 1900 < 2024 || ESP.getFreeHeap() < 6000 || ESP.getMaxFreeBlockSize() < 2048) {
+            _nextDailyHighRetryMs = nowMs + 60000UL;
+            return;
+        }
+        if (!resolveKmaAddressStep()) {
+            scheduleDailyHighRetry();
+            return;
+        }
+        _snapshot.fetching = true;
+        _snapshot.status = "kma daily high retry queued";
+        _refreshPhase = RefreshPhase::DailyHighRetry;
     }
 }
 
@@ -606,6 +632,8 @@ void WeatherClient::configurationChanged() {
     _refreshPhase = RefreshPhase::Idle;
     _snapshot = Snapshot{};
     _lastSuccessfulRefreshMs = 0;
+    _dailyHighRetryPending = false;
+    _dailyHighFailures = 0;
     _highBaseKey = "";
     _failures = 0;
     _refreshRequested = false;
@@ -726,6 +754,16 @@ bool WeatherClient::runKmaRefreshStep() {
             fetchKmaDailyHighStep();
             finishKmaRefresh(true);
             return true;
+        case RefreshPhase::DailyHighRetry:
+            fetchKmaDailyHighStep();
+            _snapshot.fetching = false;
+            _refreshPhase = RefreshPhase::Idle;
+            if (_refreshRequested) {
+                _refreshRequested = false;
+                _nextRefreshMs = millis();
+            }
+            DisplayManager::invalidateWeather();
+            return true;
         case RefreshPhase::Idle:
         default:
             return true;
@@ -766,7 +804,7 @@ bool WeatherClient::fetchKmaCurrentStep() {
     const String basePath = "/api/typ02/openApi/VilageFcstInfoService_2.0";
 
     WiFiClient client;
-    client.setTimeout(800);
+    client.setTimeout(KMA_CONNECT_TIMEOUT_MS);
 
     if (!client.connect(_kmaAddress, KMA_API_PORT)) {
         _snapshot.status = "kma connect failed";
@@ -816,7 +854,7 @@ WeatherClient::StepResult WeatherClient::fetchKmaForecastStep() {
                         "&ny=" + String(_pendingNy) + "&authKey=" + apiKey;
 
     WiFiClient forecastClient;
-    forecastClient.setTimeout(800);
+    forecastClient.setTimeout(KMA_CONNECT_TIMEOUT_MS);
     if (!forecastClient.connect(_kmaAddress, KMA_API_PORT)) {
         _snapshot.status = "kma forecast connect failed";
         _kmaAddressResolvedMs = 0;
@@ -915,7 +953,12 @@ void WeatherClient::fetchKmaDailyHighStep() {
     const String baseDate = formatKstDate(base);
     const String baseTime = formatHourMinute(base, 0);
     const String baseKey = baseDate + baseTime;
-    if (_snapshot.hasTodayHighTemperature && _snapshot.todayHighDate == today && _highBaseKey == baseKey) return;
+    if (_snapshot.hasTodayHighTemperature && _snapshot.todayHighDate == today && _highBaseKey == baseKey) {
+        _dailyHighRetryPending = false;
+        _dailyHighFailures = 0;
+        if (_refreshPhase == RefreshPhase::DailyHighRetry) _snapshot.status = "ok";
+        return;
+    }
 
     float temperature = 0.0F;
     String highDate;
@@ -925,9 +968,20 @@ void WeatherClient::fetchKmaDailyHighStep() {
         _snapshot.todayHighTemperature = temperature;
         _snapshot.todayHighDate = highDate;
         _highBaseKey = baseKey;
+        _dailyHighRetryPending = false;
+        _dailyHighFailures = 0;
+        _snapshot.status = "ok";
     } else {
         _snapshot.status = "ok; daily high unavailable";
+        _kmaAddressResolvedMs = 0;
+        scheduleDailyHighRetry();
     }
+}
+
+void WeatherClient::scheduleDailyHighRetry() {
+    _dailyHighRetryPending = true;
+    _dailyHighFailures = std::min<uint8_t>(3, _dailyHighFailures + 1);
+    _nextDailyHighRetryMs = millis() + WEATHER_DAILY_HIGH_RETRY_MS * _dailyHighFailures;
 }
 
 void WeatherClient::finishKmaRefresh(bool ok) {

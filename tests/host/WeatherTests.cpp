@@ -12,6 +12,7 @@ class MemoryClient : public Client {
    public:
     explicit MemoryClient(std::string bytes) : bytes(std::move(bytes)) {}
     int available() override {
+        if (g_simMs < responseAvailableMs) return 0;
         if (offset >= bytes.size()) return 0;
         return bodyAt && offset >= bodyAt && byteInterval && g_simMs - lastByte < byteInterval ? 0 : 1;
     }
@@ -27,6 +28,7 @@ class MemoryClient : public Client {
     size_t bodyAt = 0;
     uint64_t byteInterval = 0;
     uint64_t lastByte = 0;
+    uint64_t responseAvailableMs = 0;
 };
 
 static std::string http(const std::string& body) {
@@ -144,10 +146,12 @@ static void httpTests() {
     BoundedHttpReader shortBody(truncated, serviceWatchdog);
     CHECK(shortBody.begin()); while (shortBody.read() >= 0) {}
     CHECK(!shortBody.complete());
+    CHECK(shortBody.error() == BoundedHttpReader::Error::Truncated);
     MemoryClient stalled("HTTP/1.0 200 OK\r\n\r\n"); stalled.keepOpen = true;
     BoundedHttpReader idle(stalled, serviceWatchdog);
     CHECK(idle.begin()); const uint32_t started = millis();
     CHECK(idle.read() < 0 && !idle.complete());
+    CHECK(idle.error() == BoundedHttpReader::Error::IdleTimeout);
     CHECK(Timing::elapsed(millis(), started) <= BoundedHttpReader::IDLE_TIMEOUT_MS + 2);
     MemoryClient trickle(http(std::string(100, 'x')));
     trickle.bodyAt = trickle.bytes.find("\r\n\r\n") + 4;
@@ -156,11 +160,25 @@ static void httpTests() {
     BoundedHttpReader limited(trickle, serviceWatchdog);
     CHECK(limited.begin()); while (limited.read() >= 0) {}
     CHECK(!limited.complete());
+    CHECK(limited.error() == BoundedHttpReader::Error::TotalTimeout);
     CHECK(Timing::elapsed(millis(), trickleStart) <= BoundedHttpReader::TOTAL_TIMEOUT_MS + 2);
     MemoryClient unknown("HTTP/1.0 200 OK\r\n\r\n{}");
     BoundedHttpReader closeDelimited(unknown, serviceWatchdog);
     CHECK(closeDelimited.begin()); while (closeDelimited.read() >= 0) {}
     CHECK(closeDelimited.complete());
+
+    // Valid KMA responses can take over 1.5s to start (also observed on LAN).
+    MemoryClient slowStart(http("{}"));
+    slowStart.responseAvailableMs = g_simMs + 2000;
+    BoundedHttpReader delayed(slowStart, serviceWatchdog);
+    CHECK(delayed.begin());
+    while (delayed.read() >= 0) {}
+    CHECK(delayed.complete());
+    CHECK(delayed.error() == BoundedHttpReader::Error::None && delayed.bodyBytes() == 2 && delayed.elapsedMs() >= 2000);
+    MemoryClient tooLarge("HTTP/1.0 200 OK\r\n\r\n" + std::string(BoundedHttpReader::MAX_BODY_BYTES + 1, 'x'));
+    BoundedHttpReader capped(tooLarge, serviceWatchdog);
+    CHECK(capped.begin()); while (capped.read() >= 0) {}
+    CHECK(!capped.complete() && capped.error() == BoundedHttpReader::Error::BodyLimit);
 }
 
 static unsigned highRequests = 0;
@@ -184,6 +202,118 @@ static std::string weatherResponse(const std::string& request) {
         items += item("T1H", "-2", formatKstDate(info).c_str(), hour);
     }
     return http(envelope(items));
+}
+
+static void dailyHighRetryTests() {
+    g_simMs = 0;
+    setUtc(utc(2026, 11, 11, 0, 5)); // 09:05 KST, regular refresh is at 09:50.
+    bool highAvailable = false;
+    bool currentAvailable = true;
+    unsigned currentRequests = 0, forecastRequests = 0, highAttempts = 0;
+    WiFiClient::provider = [&](const std::string& request) {
+        if (request.find("getVilageFcst?") != std::string::npos) {
+            ++highAttempts;
+            if (!highAvailable) return http(envelope(item("TMP", "12")));
+        } else if (request.find("getUltraSrtNcst?") != std::string::npos) {
+            ++currentRequests;
+            if (!currentAvailable) return std::string("HTTP/1.0 503 Unavailable\r\nContent-Length: 0\r\n\r\n");
+        }
+        else ++forecastRequests;
+        return weatherResponse(request);
+    };
+    WeatherClient weather;
+    weather.begin(); weather.requestRefresh();
+    const auto pump = [](WeatherClient& target) { for (unsigned i = 0; i < 8; ++i) { target.loop(); delay(250); } };
+    const auto reset = [&](int minute = 5, uint64_t start = 0) {
+        g_simMs = start;
+        setUtc(utc(2026, 11, 11, 0, minute));
+        highAvailable = false; currentAvailable = true;
+        currentRequests = forecastRequests = highAttempts = 0;
+        WiFi.online = true; ESP.heap = 24000; ESP.block = 18000;
+    };
+    pump(weather);
+    CHECK(weather.getSnapshot().hasData && !weather.getSnapshot().hasTodayHighTemperature);
+    CHECK(highAttempts == 1 && currentRequests == 1 && forecastRequests == 1);
+    const auto lastUpdated = weather.getSnapshot().lastUpdated;
+    const auto successes = weather.successfulRefreshes();
+    highAvailable = true;
+    delay(4UL * 60000UL); pump(weather);
+    CHECK(highAttempts == 1);
+    delay(61000); pump(weather);
+    CHECK(weather.getSnapshot().hasTodayHighTemperature);
+    CHECK(weather.getSnapshot().todayHighTemperature == 8 && weather.getSnapshot().todayHighDate == "20261111");
+    CHECK(highAttempts == 2 && currentRequests == 1 && forecastRequests == 1);
+    CHECK(weather.getSnapshot().lastUpdated == lastUpdated && weather.successfulRefreshes() == successes);
+    delay(20UL * 60000UL); pump(weather);
+    CHECK(highAttempts == 2); // Cancel retries after the fixed daily value arrives.
+
+    reset(51); // Nearly an hour until the next scheduled current/forecast refresh.
+    WeatherClient backoff; backoff.begin(); backoff.requestRefresh(); pump(backoff);
+    delay(5UL * 60000UL + 1000); pump(backoff); CHECK(highAttempts == 2);
+    delay(9UL * 60000UL); pump(backoff); CHECK(highAttempts == 2);
+    delay(61000); pump(backoff); CHECK(highAttempts == 3);
+    for (int attempt = 4; attempt <= 5; ++attempt) {
+        delay(14UL * 60000UL); pump(backoff); CHECK(highAttempts == static_cast<unsigned>(attempt - 1));
+        delay(61000); pump(backoff); CHECK(highAttempts == static_cast<unsigned>(attempt));
+    }
+    CHECK(currentRequests == 1 && forecastRequests == 1); // 5/10/15/15-minute TMX-only backoff.
+
+    reset();
+    WeatherClient deferred; deferred.begin(); deferred.requestRefresh(); pump(deferred);
+    highAvailable = true; ESP.heap = 5000;
+    delay(5UL * 60000UL + 1000); pump(deferred); CHECK(highAttempts == 1);
+    ESP.heap = 24000; ESP.block = 1024;
+    delay(61000); pump(deferred); CHECK(highAttempts == 1);
+    ESP.block = 18000;
+    delay(61000); pump(deferred); CHECK(highAttempts == 2 && deferred.getSnapshot().hasTodayHighTemperature);
+
+    reset();
+    WeatherClient disconnected; disconnected.begin(); disconnected.requestRefresh(); pump(disconnected);
+    highAvailable = true; WiFi.online = false;
+    delay(5UL * 60000UL + 1000); pump(disconnected); CHECK(highAttempts == 1);
+    WiFi.online = true; pump(disconnected);
+    CHECK(disconnected.getSnapshot().hasTodayHighTemperature);
+
+    reset();
+    WeatherClient stale; stale.begin(); stale.requestRefresh(); pump(stale);
+    const auto oldObservation = stale.getSnapshot().lastUpdated;
+    highAvailable = true; currentAvailable = false;
+    delay(90UL * 60000UL); pump(stale);
+    CHECK(stale.getSnapshot().stale && stale.getSnapshot().hasTodayHighTemperature);
+    CHECK(stale.getSnapshot().lastUpdated == oldObservation && stale.successfulRefreshes() == 1);
+    CHECK(currentRequests == 2 && forecastRequests == 1 && highAttempts == 2);
+
+    reset();
+    WeatherClient midnight; midnight.begin(); midnight.requestRefresh(); pump(midnight);
+    highAvailable = true;
+    setUtc(utc(2026, 11, 11, 15, 5)); pump(midnight);
+    CHECK(midnight.getSnapshot().todayHighDate == "20261112" && highAttempts == 2);
+    CHECK(currentRequests == 2 && forecastRequests == 2);
+
+    reset();
+    WeatherClient invalidClock; invalidClock.begin(); invalidClock.requestRefresh(); pump(invalidClock);
+    highAvailable = true;
+    delay(5UL * 60000UL + 1000); setUtc(utc(1970, 1, 1)); pump(invalidClock);
+    CHECK(highAttempts == 1);
+    setUtc(utc(2026, 11, 11, 0, 11)); delay(61000); pump(invalidClock);
+    CHECK(invalidClock.getSnapshot().hasTodayHighTemperature && highAttempts == 2);
+
+    reset(5, UINT32_MAX - 120000ULL);
+    WeatherClient wrap; wrap.begin(); wrap.requestRefresh(); pump(wrap);
+    highAvailable = true;
+    delay(5UL * 60000UL + 1000); pump(wrap);
+    CHECK(g_simMs > UINT32_MAX && wrap.getSnapshot().hasTodayHighTemperature);
+    CHECK(highAttempts == 2 && currentRequests == 1 && forecastRequests == 1);
+
+    reset();
+    WeatherClient queued; queued.begin(); queued.requestRefresh(); pump(queued);
+    highAvailable = true;
+    delay(5UL * 60000UL + 1000); queued.loop(); // Queue the standalone TMX phase.
+    CHECK(queued.getSnapshot().fetching);
+    queued.requestRefresh(); // A user request must survive the standalone phase.
+    pump(queued);
+    CHECK(queued.successfulRefreshes() == 2 && highAttempts == 2 && currentRequests == 2 && forecastRequests == 2);
+    WiFiClient::provider = weatherResponse;
 }
 
 static void skyContinuityTests() {
@@ -395,5 +525,5 @@ static void freshnessTests() {
     refresh(wrap);
 }
 
-static void tests() { parserTests(); numericFieldTests(); httpTests(); skyContinuityTests(); freshnessTests(); lifecycleTests(); }
+static void tests() { parserTests(); numericFieldTests(); dailyHighRetryTests(); httpTests(); skyContinuityTests(); freshnessTests(); lifecycleTests(); }
 int main() { return runTests(tests, "weather/HTTP/lifecycle"); }

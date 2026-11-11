@@ -13,8 +13,9 @@
 class BoundedHttpReader {
    public:
     static constexpr uint32_t TOTAL_TIMEOUT_MS = 12000;
-    static constexpr uint32_t IDLE_TIMEOUT_MS = 1500;
+    static constexpr uint32_t IDLE_TIMEOUT_MS = 3000;
     static constexpr size_t MAX_BODY_BYTES = 65536;
+    enum class Error : uint8_t { None, Headers, Status, Length, Encoding, TotalTimeout, IdleTimeout, Truncated, BodyLimit };
 
     BoundedHttpReader(Client& client, void (*service)())
         : _client(client), _service(service), _started(millis()), _lastData(_started) {}
@@ -29,7 +30,7 @@ class BoundedHttpReader {
             isdigit(static_cast<unsigned char>(line[11])) && (length == 12 || line[12] == ' ')) {
             _statusCode = (line[9] - '0') * 100 + (line[10] - '0') * 10 + line[11] - '0';
         }
-        if (_statusCode != 200) return fail();
+        if (_statusCode != 200) return fail(Error::Status);
         while (readLine(line, sizeof(line))) {
             if (line[0] == '\0') {
                 _headersRead = true;
@@ -46,7 +47,7 @@ class BoundedHttpReader {
                 while (end != nullptr && (*end == ' ' || *end == '\t')) ++end;
                 if (*value == '-' || end == value || *end != '\0' || length > MAX_BODY_BYTES ||
                     (_contentLength >= 0 && _contentLength != static_cast<int>(length))) {
-                    return fail();
+                    return fail(Error::Length);
                 }
                 _contentLength = static_cast<int>(length);
             } else if (strncmp(line, "transfer-encoding:", 18) == 0 ||
@@ -54,7 +55,7 @@ class BoundedHttpReader {
                 // Requests use HTTP/1.0 + identity. Never parse chunks/compressed bytes as JSON.
                 const char* value = strchr(line, ':') + 1;
                 while (*value == ' ' || *value == '\t') ++value;
-                if (strcmp(value, "identity") != 0) return fail();
+                if (strcmp(value, "identity") != 0) return fail(Error::Encoding);
             }
         }
         return fail();
@@ -68,12 +69,12 @@ class BoundedHttpReader {
             if (!_failed && (_contentLength < 0 || _bodyBytes == static_cast<size_t>(_contentLength))) {
                 _eof = true;
             } else {
-                fail();
+                fail(Error::Truncated);
             }
             return -1;
         }
         if (++_bodyBytes > MAX_BODY_BYTES) {
-            fail();
+            fail(Error::BodyLimit);
             return -1;
         }
         return value;
@@ -84,6 +85,23 @@ class BoundedHttpReader {
                (_contentLength >= 0 ? _bodyBytes == static_cast<size_t>(_contentLength) : _eof);
     }
     uint16_t statusCode() const { return _statusCode; }
+    size_t bodyBytes() const { return _bodyBytes; }
+    uint32_t elapsedMs() const { return Timing::elapsed(millis(), _started); }
+    Error error() const { return _error; }
+    const char* errorName() const {
+        switch (_error) {
+            case Error::None: return "none";
+            case Error::Headers: return "header";
+            case Error::Status: return "http-status";
+            case Error::Length: return "length";
+            case Error::Encoding: return "encoding";
+            case Error::TotalTimeout: return "total-timeout";
+            case Error::IdleTimeout: return "idle-timeout";
+            case Error::Truncated: return "truncated";
+            case Error::BodyLimit: return "body-limit";
+        }
+        return "unknown";
+    }
     size_t readBytes(char* buffer, size_t capacity) {
         size_t count = 0;
         while (count < capacity) {
@@ -95,13 +113,20 @@ class BoundedHttpReader {
     }
 
    private:
-    bool fail() { _failed = true; return false; }
+    bool fail(Error error = Error::Headers) {
+        if (!_failed) _error = error;
+        _failed = true;
+        return false;
+    }
     int readRaw() {
         while (!_failed) {
             const uint32_t now = millis();
-            if (Timing::elapsed(now, _started) >= TOTAL_TIMEOUT_MS ||
-                Timing::elapsed(now, _lastData) >= IDLE_TIMEOUT_MS) {
-                fail();
+            if (Timing::elapsed(now, _started) >= TOTAL_TIMEOUT_MS) {
+                fail(Error::TotalTimeout);
+                return -1;
+            }
+            if (Timing::elapsed(now, _lastData) >= IDLE_TIMEOUT_MS) {
+                fail(Error::IdleTimeout);
                 return -1;
             }
             if (_service != nullptr) _service();
@@ -138,4 +163,5 @@ class BoundedHttpReader {
     bool _headersRead = false;
     bool _failed = false;
     bool _eof = false;
+    Error _error = Error::None;
 };
