@@ -103,6 +103,7 @@ async function load(p, brightness = values, rotation = 3) {
       report.cases.push({ name: 'failed read blocked defaults; refresh recovered; HTTP save failure visible' });
     } finally { failed.dom.window.close(); }
   }
+  fs.mkdirSync(path.join(root, 'outputs/verification'), { recursive: true });
   fs.writeFileSync(path.join(root, `outputs/verification/display-dom${baseline ? '-baseline' : ''}.json`), JSON.stringify(report, null, 2) + '\n');
   console.log(`${baseline ? 'REPRODUCED' : 'PASS'} actual display DOM/Alpine schedule, reads and save behavior`);
 })().catch(error => { console.error(error); process.exitCode = 1; });

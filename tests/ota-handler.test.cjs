@@ -135,6 +135,9 @@ async function test(name, action) {
     const { handler: h } = harness();
     for (const current of ['v2026.11.11', 'v2026.11.11-4-gabc-dev', 'v2026.12.1', 'v2027.1.1']) assert.equal(h.isSameOrNewer(current, 'v2026.11.11'), true);
     for (const current of ['v2026.9.30', 'v2026.11.9', 'unknown', '']) assert.equal(h.isSameOrNewer(current, 'v2026.11.11'), false);
+    assert.equal(h.isSameOrNewer('v2026.11.11', 'v2026.11.11.1'), false);
+    assert.equal(h.isSameOrNewer('v2026.11.11.1', 'v2026.11.11'), true);
+    assert.equal(h.isSameOrNewer('v2026.11.11.1-3-gabc', 'v2026.11.11.1'), true);
   });
   await test('rejects incomplete and oversized downloads', async () => {
     const { handler: h, requests } = harness(); const download = h.downloadReleaseAsset({ size: 5, browser_download_url: '/asset' });

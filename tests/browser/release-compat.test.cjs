@@ -8,7 +8,7 @@ const root = path.resolve(__dirname, '../..');
 const { JSDOM, VirtualConsole } = require(path.join(root, '.tools/web-ui-tests/node_modules/jsdom'));
 const handler = fs.readFileSync(path.join(root, 'data/web/js/otaUploadHandler.js'), 'utf8');
 const html = fs.readFileSync(path.join(root, 'data/web/recovery.html'), 'utf8');
-const tag = 'v2026.11.11';
+const tag = 'v2026.11.11.1';
 const asset = (name, size) => ({ name, size, browser_download_url: `https://example.test/${tag}/${name}` });
 const release = { tag_name: tag, html_url: `https://example.test/releases/${tag}`,
   assets: [asset('bridge-firmware.bin', 1024), asset('littlefs.bin', 2072576),
