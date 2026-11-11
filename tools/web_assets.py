@@ -1,4 +1,5 @@
 """Give staged HTML content-based local JS/CSS URLs while retaining formatting."""
+import gzip
 import hashlib
 import html
 from html.parser import HTMLParser
@@ -108,3 +109,44 @@ def verify_extracted(web_root):
     if not pages or not references:
         raise ValueError('Packaged web interface contains no local asset references')
     return {'pages': pages, 'references': references, 'assets': len(assets)}
+
+
+def verify_source_assets(web_root, source_root):
+    """Reject internally consistent but outdated web files and gzip variants."""
+    web_root, source_root = Path(web_root).resolve(), Path(source_root).resolve()
+    source_files = {path.relative_to(source_root): path for path in source_root.rglob('*')
+                    if path.is_file() and path.suffix != '.gz'}
+    packaged_files = {path.relative_to(web_root): path for path in web_root.rglob('*')
+                      if path.is_file() and path.suffix != '.gz'}
+    if source_files.keys() != packaged_files.keys():
+        raise ValueError('Packaged web file list differs from the current source')
+    digests = {}
+    for relative, source in source_files.items():
+        expected = source.read_bytes()
+        if source.suffix == '.html':
+            original = source.read_text(encoding='utf-8')
+            rewritten, _ = fingerprint_html(original, source, source_root, digests)
+            # Match staging: only rewritten pages are re-encoded with LF.
+            if rewritten != original:
+                expected = rewritten.encode('utf-8')
+        if packaged_files[relative].read_bytes() != expected:
+            raise ValueError(f'Packaged web content differs from the current source: {relative.as_posix()}')
+    compressed = 0
+    for asset in web_root.rglob('*.gz'):
+        if not asset.is_file():
+            continue
+        raw = asset.with_suffix('')
+        if not raw.is_file():
+            raise ValueError(f'Gzip web asset has no raw file: {asset.name}')
+        expected = raw.read_bytes()
+        try:
+            with gzip.open(asset, 'rb') as stream:
+                # Bound decompression by the expected output, while reading
+                # one byte past it to reject oversized/concatenated payloads.
+                actual = stream.read(len(expected) + 1)
+        except (OSError, EOFError) as error:
+            raise ValueError(f'Invalid gzip web asset: {asset.name}') from error
+        if actual != expected:
+            raise ValueError(f'Gzip web asset differs from its raw file: {asset.name}')
+        compressed += 1
+    return {'sourceFiles': len(source_files), 'gzipAssets': compressed}

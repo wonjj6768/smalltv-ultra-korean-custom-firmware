@@ -5,7 +5,7 @@ import json
 import os
 import subprocess
 import tempfile
-from web_assets import verify_extracted
+from web_assets import verify_extracted, verify_source_assets
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -32,10 +32,9 @@ def verify_web_filesystem(image):
             detail = (result.stdout + result.stderr).decode('utf-8', errors='replace')[-2000:]
             raise RuntimeError(f'Could not unpack final LittleFS image: {detail}')
         web = extracted / 'web'
-        for page in (ROOT / 'data/web').rglob('*.html'):
-            if not (web / page.relative_to(ROOT / 'data/web')).is_file():
-                raise ValueError(f'Missing packaged page: {page.name}')
-        return verify_extracted(web)
+        result = verify_extracted(web)
+        result.update(verify_source_assets(web, ROOT / 'data/web'))
+        return result
 
 
 if __name__ == '__main__':

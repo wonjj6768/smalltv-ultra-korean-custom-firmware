@@ -1,7 +1,9 @@
+import gzip
 import hashlib
 from html.parser import HTMLParser
 import importlib.util
 from pathlib import Path
+import shutil
 import tempfile
 import unittest
 from urllib.parse import parse_qs, urlsplit
@@ -118,6 +120,74 @@ class WebAssetTests(unittest.TestCase):
         (self.root / 'js/client.js').write_bytes(b'const value = 2;')
         with self.assertRaisesRegex(ValueError, 'Stale packaged'):
             assets.verify_extracted(self.root)
+
+
+class PackagedSourceTests(unittest.TestCase):
+    def setUp(self):
+        work = ROOT / '.work'
+        work.mkdir(exist_ok=True)
+        temporary = tempfile.TemporaryDirectory(prefix='web-source-', dir=work)
+        root = Path(temporary.name).resolve()
+        assert root.is_relative_to(work.resolve()) and root != work.resolve()
+        self.addCleanup(temporary.cleanup)
+        self.source, self.staged = root / 'source', root / 'staged'
+        (self.source / 'js').mkdir(parents=True)
+        (self.source / 'index.html').write_bytes(b'<p>hello</p>\r\n<script src="js/client.js?v=old"></script>\r\n')
+        (self.source / 'plain.html').write_bytes(b'<p>unchanged</p>\r\n')
+        (self.source / 'js/client.js').write_bytes(b'const value = 1;' * 1000)
+        (self.source / 'binary.png').write_bytes(b'\x89PNG\0\xff')
+        shutil.copytree(self.source, self.staged)
+        assets.fingerprint_web_assets(self.staged)
+        raw = (self.staged / 'js/client.js').read_bytes()
+        (self.staged / 'js/client.js.gz').write_bytes(gzip.compress(raw, mtime=0))
+
+    def verify(self):
+        assets.verify_extracted(self.staged)
+        return assets.verify_source_assets(self.staged, self.source)
+
+    def test_current_source_fingerprinted_html_binary_and_gzip_match(self):
+        self.assertEqual(self.verify(), {'sourceFiles': 4, 'gzipAssets': 1})
+
+    def test_internally_consistent_old_script_is_rejected(self):
+        (self.source / 'js/client.js').write_bytes(b'const value = 2;' * 1000)
+        assets.verify_extracted(self.staged)  # All old URLs still match old bytes.
+        with self.assertRaisesRegex(ValueError, 'differs from the current source'):
+            self.verify()
+
+    def test_html_only_source_change_is_rejected(self):
+        page = self.source / 'plain.html'
+        page.write_bytes(b'<p>new text</p>\r\n')
+        with self.assertRaisesRegex(ValueError, 'plain.html'):
+            self.verify()
+
+    def test_missing_and_extra_unreferenced_files_are_rejected(self):
+        binary = self.staged / 'binary.png'
+        raw = binary.read_bytes()
+        binary.unlink()
+        with self.assertRaisesRegex(ValueError, 'file list differs'):
+            self.verify()
+        binary.write_bytes(raw)
+        (self.staged / 'obsolete.txt').write_bytes(b'old file')
+        with self.assertRaisesRegex(ValueError, 'file list differs'):
+            self.verify()
+
+    def test_mismatched_and_oversized_gzip_variants_are_rejected(self):
+        for raw in (b'old script', b'a' * 1_000_000):
+            (self.staged / 'js/client.js.gz').write_bytes(gzip.compress(raw, mtime=0))
+            with self.assertRaisesRegex(ValueError, 'Gzip web asset differs'):
+                self.verify()
+
+    def test_corrupt_and_orphan_gzip_variants_are_rejected(self):
+        compressed = self.staged / 'js/client.js.gz'
+        raw = compressed.read_bytes()
+        for invalid in (raw[:-4], raw[:-1] + bytes([raw[-1] ^ 1])):
+            compressed.write_bytes(invalid)
+            with self.assertRaisesRegex(ValueError, 'Invalid gzip web asset'):
+                self.verify()
+        compressed.write_bytes(raw)
+        (self.staged / 'obsolete.txt.gz').write_bytes(gzip.compress(b'old file', mtime=0))
+        with self.assertRaisesRegex(ValueError, 'has no raw file'):
+            self.verify()
 
 
 if __name__ == '__main__':
