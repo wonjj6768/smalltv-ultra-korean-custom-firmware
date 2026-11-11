@@ -670,11 +670,12 @@ void handleSystemHealth(Webserver* webserver) {
     doc["filesystem_ready"] = g_filesystemReady;
     doc["settings_snapshot_ready"] = configManager.hasSettingsSnapshot();
     doc["settings_file_pending"] = configManager.settingsFilePending();
-    doc["free_heap"] = ESP.getFreeHeap();
-    doc["minimum_free_heap"] = SystemHealth::minimumHeap();
-    doc["max_free_block"] = ESP.getMaxFreeBlockSize();
-    doc["minimum_max_free_block"] = SystemHealth::minimumBlock();
-    doc["minimum_unused_stack"] = SystemHealth::minimumUnusedStack();
+    // Reserve numeric slots before the remaining JSON fields allocate memory.
+    doc["free_heap"] = 0U;
+    doc["minimum_free_heap"] = 0U;
+    doc["max_free_block"] = 0U;
+    doc["minimum_max_free_block"] = 0U;
+    doc["minimum_unused_stack"] = 0U;
     doc["heap_fragmentation_percent"] = ESP.getHeapFragmentation();
     doc["longest_service_ms"] = SystemHealth::longestServiceMs();
     doc["reset_reason"] = ESP.getResetReason();
@@ -694,6 +695,15 @@ void handleSystemHealth(Webserver* webserver) {
         doc["weather_today_high_date"] = weather.todayHighDate;
         if (weather.hasTodayHighTemperature) doc["weather_today_high_temperature"] = weather.todayHighTemperature;
     }
+    // A health request can allocate and free its document between periodic
+    // samples. Record the same reading used by the response, including that
+    // allocation, so the reported minimum cannot exceed the current value.
+    const auto memory = SystemHealth::sampleMemory();
+    doc["free_heap"] = memory.freeHeap;
+    doc["minimum_free_heap"] = SystemHealth::minimumHeap();
+    doc["max_free_block"] = memory.maxFreeBlock;
+    doc["minimum_max_free_block"] = SystemHealth::minimumBlock();
+    doc["minimum_unused_stack"] = SystemHealth::minimumUnusedStack();
     String json;
     serializeJson(doc, json);
     setCorsHeaders(webserver);

@@ -3,6 +3,12 @@
 #include <cstdint>
 
 namespace SystemHealth {
+struct MemorySample {
+    uint32_t freeHeap;
+    uint32_t maxFreeBlock;
+    uint32_t unusedStack;
+};
+MemorySample sampleMemory();
 void loop();
 void recordServiceMs(uint32_t duration);
 uint64_t uptimeSeconds();

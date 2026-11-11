@@ -17,18 +17,22 @@ static uint32_t maxService = 0;
 static uint32_t lastWarning = 0;
 static bool warned = false;
 
+MemorySample sampleMemory() {
+    const MemorySample sample{ESP.getFreeHeap(), ESP.getMaxFreeBlockSize(), ESP.getFreeContStack()};
+    minHeap = std::min(minHeap, sample.freeHeap);
+    minBlock = std::min(minBlock, sample.maxFreeBlock);
+    // The SDK's painted continuation stack estimates unused space; never repaint it.
+    minUnusedStack = std::min(minUnusedStack, sample.unusedStack);
+    return sample;
+}
+
 void loop() {
     const uint32_t now = millis();
     uptime.tick(now);
     if (minHeap != UINT32_MAX && Timing::elapsed(now, lastSample) < 1000) return;
     lastSample = now;
-    const uint32_t heap = ESP.getFreeHeap();
-    minHeap = std::min(minHeap, heap);
-    minBlock = std::min<uint32_t>(minBlock, ESP.getMaxFreeBlockSize());
-    // SDK stack painting reports the unused continuation-stack high water
-    // mark. Sample once a second with heap stats; never repaint the stack.
-    minUnusedStack = std::min(minUnusedStack, ESP.getFreeContStack());
-    if (heap < 6000 && (!warned || Timing::elapsed(now, lastWarning) >= 300000)) {
+    const auto memory = sampleMemory();
+    if (memory.freeHeap < 6000 && (!warned || Timing::elapsed(now, lastWarning) >= 300000)) {
         warned = true;
         lastWarning = now;
         Logger::warn("Low heap; weather requests will wait for memory", "SystemHealth");

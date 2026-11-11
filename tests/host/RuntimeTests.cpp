@@ -18,6 +18,19 @@ static void tests() {
     CHECK(SystemHealth::minimumHeap() == 10000 && SystemHealth::minimumBlock() == 8000);
     CHECK(SystemHealth::minimumUnusedStack() == 512);
 
+    // HTTP document allocations can appear and disappear between one-second
+    // loop samples. A diagnostic sample must include them without advancing time.
+    ESP.heap = 7000; ESP.block = 6000; ESP.stack = 400;
+    const auto requestMemory = SystemHealth::sampleMemory();
+    CHECK(requestMemory.freeHeap == 7000 && requestMemory.maxFreeBlock == 6000 && requestMemory.unusedStack == 400);
+    CHECK(SystemHealth::minimumHeap() <= requestMemory.freeHeap && SystemHealth::minimumBlock() <= requestMemory.maxFreeBlock);
+    CHECK(SystemHealth::minimumUnusedStack() == 400);
+    ESP.heap = 24000; ESP.block = 18000; ESP.stack = 2000;
+    const auto recovered = SystemHealth::sampleMemory();
+    CHECK(recovered.freeHeap == 24000 && recovered.maxFreeBlock == 18000);
+    CHECK(SystemHealth::minimumHeap() == 7000 && SystemHealth::minimumBlock() == 6000);
+    CHECK(SystemHealth::minimumUnusedStack() == 400);
+
     ClockDashboard::Input input;
     input.showClock = true; input.showWeather = true; input.validTime = true;
     input.now = utc(2026, 11, 11, 14, 59, 59);  // 23:59:59 in Korea
