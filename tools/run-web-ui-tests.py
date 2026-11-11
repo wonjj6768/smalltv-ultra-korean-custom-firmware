@@ -33,6 +33,7 @@ def main():
                        shell=os.name == 'nt')
         marker.write_text(digest)
     subprocess.run([node, 'tests/browser/rotation-dom.test.cjs'], cwd=ROOT, check=True)
+    subprocess.run([node, 'tests/browser/release-compat.test.cjs'], cwd=ROOT, check=True)
 
 
 if __name__ == '__main__':

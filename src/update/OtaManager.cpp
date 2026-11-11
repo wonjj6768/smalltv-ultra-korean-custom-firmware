@@ -4,6 +4,7 @@
 #include <Schedule.h>
 #include <flash_hal.h>
 #include <Logger.h>
+#include <LittleFS.h>
 #include "config/ConfigManager.h"
 #include "config/PersonalWiFi.h"
 #include "display/DisplayManager.h"
@@ -221,6 +222,10 @@ void registerOtaRecoveryRoutes(Webserver* server) {
     };
     server->raw().on("/legacyupdate", HTTP_GET, recovery);
     server->raw().on("/recovery", HTTP_GET, recovery);
+    // Old LittleFS pages cannot prepare atomic gzip updates. After firmware
+    // migration, keep their normal URL working with the embedded client.
+    if (!LittleFS.exists("/web/js/otaIntegrity.js"))
+        server->raw().on("/update.html", HTTP_GET, recovery);
     server->raw().on("/ota-runtime.js", HTTP_GET, [server]() {
         server->raw().sendHeader("Cache-Control", "no-store");
         server->raw().send_P(200, "application/javascript", OTA_RUNTIME_JS);

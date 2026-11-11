@@ -43,7 +43,7 @@ jobs:
 
       - name: Build firmware
         run: |
-          pio run
+          pio run -e esp12e
           mkdir -p artifacts/release
           cp .pio/build/esp12e/firmware.bin artifacts/release/firmware.bin
 
@@ -55,7 +55,7 @@ jobs:
 
       - name: Build filesystem for SmallTV-Ultra
         run: |
-          pio run --target buildfs
+          pio run -e esp12e --target buildfs
           mkdir -p artifacts/release
           cp .pio/build/esp12e/littlefs.bin artifacts/release/littlefs.bin
           python -c "from pathlib import Path; import gzip; p = Path('artifacts/release/littlefs.bin'); p.with_suffix('.bin.gz').write_bytes(gzip.compress(p.read_bytes(), compresslevel=9, mtime=0))"

@@ -16,14 +16,15 @@ static std::vector<uint8_t> image() {
     for (size_t i = 0; i < bytes.size(); ++i) crc = Crc32::updateByte(crc, i >= 4112 && i < 4120 ? 0 : bytes[i]);
     store(4116, crc); return bytes;
 }
-static void resetController(Webserver& server) {
+static void resetController(Webserver& server, bool legacyFilesystem = false) {
     session.cancel(); backend.abort();
     session.~OtaSession(); new (&session) OtaSession(backend);
     Update = TestUpdater(); testRecurrent.clear(); testScheduleFails = false;
     requestFiles = 0; timeoutRequested = guardRegistered = displaySuppressed = false; requestError = "";
     DisplayManager::active = false; configManager.backupOk = true;
     ESP.failReadAt = SIZE_MAX; ESP.readDelay = 0; ESP.onRead = nullptr; ESP.restarts = 0;
-    eboot_command_clear(); server = Webserver(); registerOtaRecoveryRoutes(&server);
+    eboot_command_clear(); server = Webserver(); LittleFS.modernUpdater = !legacyFilesystem;
+    registerOtaRecoveryRoutes(&server);
 }
 static void start(Webserver& server, const char* filename = "firmware.bin", int mode = U_FLASH) {
     auto& upload = server.raw().upload(); upload.filename = filename; upload.status = UPLOAD_FILE_START;
@@ -46,8 +47,21 @@ static void tests() {
     server.raw().routes["/legacyupdate"](); CHECK(server.raw().code == 200 && server.raw().body == OTA_RECOVERY_HTML);
     server.raw().routes["/ota-runtime.js"](); CHECK(server.raw().body == OTA_RUNTIME_JS);
     server.raw().routes["/ota-upload.js"](); CHECK(server.raw().body == OTA_UPLOAD_JS);
+    CHECK(server.raw().routes.count("/update.html") == 0);
     server.raw().routes["/api/v1/ota/capabilities"]();
     auto caps = response(server); CHECK(caps["protocol"] == 2 && caps["atomicFilesystem"] == true);
+
+    resetController(server, true);
+    server.raw().routes.at("/update.html")();
+    CHECK(server.raw().code == 200 && server.raw().body == OTA_RECOVERY_HTML);
+    CHECK(server.raw().headers.empty());  // Old clients do not send size/MD5.
+    start(server); sendFile(server, bytes); handleOtaFinished(&server);
+    CHECK(server.raw().code == 200 && testCommandQueued && Update.commits == 1);
+    resetController(server, true);
+    start(server, "littlefs.bin", U_FS); handleOtaFinished(&server);
+    CHECK(server.raw().code == 400 && !testCommandQueued && !Update.running);
+    CHECK(response(server)["message"].as<String>().indexOf("/legacyupdate") >= 0);
+    resetController(server);
 
     // END is not the end of the multipart request. No eboot command is allowed.
     start(server); sendFile(server, bytes);

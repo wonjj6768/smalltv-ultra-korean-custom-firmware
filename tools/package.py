@@ -26,7 +26,11 @@ FILES = {
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--personal', action='store_true')
+    parser.add_argument('--output', type=Path, default=OUTPUT, help='Output directory inside the project')
     args = parser.parse_args()
+    output = (ROOT / args.output).resolve()
+    if output == ROOT or not output.is_relative_to(ROOT):
+        raise SystemExit('The output directory must stay inside this project')
     files = dict(FILES)
     if args.personal:
         files['firmware.bin'] = '.pio/build/esp12e-personal/firmware.bin'
@@ -48,37 +52,37 @@ def main():
         raise SystemExit('Selected firmware profile does not match the package profile.')
     # A failed/restarted package must not leave an older success report beside
     # newly copied images. Only publish readiness after all final-image checks.
-    report = OUTPUT / 'verification/artifact-integrity.json'
+    report = output / 'verification/artifact-integrity.json'
     report.unlink(missing_ok=True)
     checksums = []
     for name, source in files.items():
-        target = OUTPUT / name
+        target = output / name
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(ROOT / source, target)
         if not name.startswith('debug/'):
             checksums.append(f'{hashlib.sha256(target.read_bytes()).hexdigest()}  {name}\n')
-    filesystem = (OUTPUT / 'littlefs.bin').read_bytes()
+    filesystem = (output / 'littlefs.bin').read_bytes()
     compressed = gzip.compress(filesystem, compresslevel=9, mtime=0)
-    (OUTPUT / 'littlefs.bin.gz').write_bytes(compressed)
+    (output / 'littlefs.bin.gz').write_bytes(compressed)
     checksums.append(f'{hashlib.sha256(compressed).hexdigest()}  littlefs.bin.gz\n')
-    (OUTPUT / 'SHA256SUMS.txt').write_text(''.join(checksums), encoding='ascii')
-    debug_checksums = ''.join(f'{hashlib.sha256((OUTPUT / name).read_bytes()).hexdigest()}  {Path(name).name}\n'
+    (output / 'SHA256SUMS.txt').write_text(''.join(checksums), encoding='ascii')
+    debug_checksums = ''.join(f'{hashlib.sha256((output / name).read_bytes()).hexdigest()}  {Path(name).name}\n'
                               for name in files if name.startswith('debug/'))
-    (OUTPUT / 'debug/SHA256SUMS.txt').write_text(debug_checksums, encoding='ascii')
-    verification = verify(OUTPUT, args.personal, version)
-    subprocess.run(['node', 'tests/built-images.test.cjs', str(OUTPUT)], cwd=ROOT, check=True)
-    subprocess.run([sys.executable, 'tools/test_bootloader.py', '--images', str(OUTPUT)], cwd=ROOT, check=True)
+    (output / 'debug/SHA256SUMS.txt').write_text(debug_checksums, encoding='ascii')
+    verification = verify(output, args.personal, version)
+    subprocess.run(['node', 'tests/built-images.test.cjs', str(output)], cwd=ROOT, check=True)
+    subprocess.run([sys.executable, 'tools/test_bootloader.py', '--images', str(output)], cwd=ROOT, check=True)
     verification['bootloaderSimulation'] = 'passed'
     verification['version'] = version
     verification['sourceCommit'] = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=ROOT, text=True).strip()
-    (OUTPUT / 'verification').mkdir(exist_ok=True)
+    (output / 'verification').mkdir(exist_ok=True)
     temporary_report = report.with_suffix('.tmp')
     temporary_report.write_text(json.dumps(verification, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
     temporary_report.replace(report)
-    shutil.copyfile(ROOT / 'docs/stability-validation.md', OUTPUT / 'validation.md')
+    shutil.copyfile(ROOT / 'docs/stability-validation.md', output / 'validation.md')
     profile = json.loads((ROOT / '.private/wifi.json').read_text(encoding='utf-8-sig')) if args.personal else {}
     profile_note = f'개인용 고정 Wi-Fi 빌드 / SSID: {profile["ssid"]}\n' if args.personal else '일반 Wi-Fi 설정 빌드\n'
-    (OUTPUT / 'README-KO.txt').write_text(
+    (output / 'README-KO.txt').write_text(
         f'SmallTV-Ultra 안정성 개선 빌드: {version}\n{profile_note}\n'
         '이미 커스텀 펌웨어를 쓰는 기기: 웹 UI에서 firmware.bin을 업데이트합니다.\n'
         '재부팅을 확인한 뒤 littlefs.bin.gz를 업데이트합니다. 새 업데이터는 littlefs.bin도 자동 압축합니다.\n'
@@ -90,7 +94,7 @@ def main():
         '기존 밝기 설정은 유지됩니다. 발열을 줄이려면 주간 60%, 야간 20%를 권장합니다.\n'
         '자동 검증 로그: verification/ 및 validation.md\n'
         '실기기의 7일 이상 연속 운전과 표면 온도 측정은 별도로 필요합니다.\n', encoding='utf-8')
-    print(f'Packaged {version}: {OUTPUT}')
+    print(f'Packaged {version}: {output}')
 
 
 if __name__ == '__main__':

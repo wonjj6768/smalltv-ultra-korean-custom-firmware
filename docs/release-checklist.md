@@ -8,6 +8,7 @@ GitHub 공개 릴리즈를 만들기 전 확인용 문서입니다. 설치 설�
 - README 미리보기 이미지가 현재 화면과 맞는지 확인합니다.
 - 개인 기상청 API 키가 커밋되지 않았는지 확인합니다.
 - 공개 릴리즈에는 기본 `esp12e` 이미지만 사용하며 개인용 Wi-Fi 프로필·비밀번호를 포함하지 않습니다.
+- 개인용 결과물이 있는 작업 폴더에서는 공개 결과물을 `tools/package.py --output outputs/public-release`로 별도 보관합니다.
 - 디스플레이, 웹 UI, 업데이트 경로를 실제 기기에서 한 번 확인합니다.
 - `tools/run-tests.py`와 `tools/run-tests.py --display-only`를 통과시키고 [장기 운전 검증](stability-validation.md)의 실기기 미검증 항목을 릴리즈 설명에 명시합니다.
 - LittleFS가 비어 있거나 마운트되지 않은 상태에서 `/legacyupdate` 복구 페이지가 열리는지 확인합니다.
@@ -66,6 +67,8 @@ git push origin refs/tags/vYYYY.MM.DD
 - `littlefs.bin`
 - `littlefs.bin.gz`
 - `SHA256SUMS.txt`
+
+태그는 기존 업데이터가 인식하는 `vYYYY.MM.DD` 형식을 사용합니다. 구형 화면용 raw `littlefs.bin`과 새 화면용 gzip을 모두 유지하고, 펌웨어 설치 후 `/update.html` 새로고침 → LittleFS 설치 순서를 릴리스 설명에 적습니다. 공개 전 실제 이전 버전의 릴리스 검색과 내장 업데이터를 `tools/run-web-ui-tests.py`로 검사합니다.
 
 ## 6. 릴리즈 검증
 
