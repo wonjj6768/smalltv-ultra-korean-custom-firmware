@@ -4,6 +4,7 @@
 #include <ArduinoJson.h>
 #include <algorithm>
 #include <cstring>
+#include <limits>
 #include <string>
 
 struct CountingSink {
@@ -46,6 +47,25 @@ static void tests() {
     CHECK(decoded.size() == original.size());
     CHECK(std::memcmp(decoded.c_str(), original.data(), original.size()) == 0);
     CHECK(escaped.maximumChunk <= 256);
+
+    for (float value : {-80.0F, -2.1F, -0.0F, 0.0F, 0.1F, 60.0F, 1000.0F}) {
+        CountingSink sink;
+        BufferedJsonWriter<CountingSink> number(sink);
+        number.number(value);
+        number.flush();
+        CHECK(!deserializeJson(document, sink.body));
+        CHECK(std::fabs(document.as<float>() - value) <= 0.051F);
+    }
+    for (float value : {1e30F, -1e30F, std::numeric_limits<float>::max(),
+                        std::numeric_limits<float>::quiet_NaN(), std::numeric_limits<float>::infinity(),
+                        -std::numeric_limits<float>::infinity()}) {
+        CountingSink sink;
+        BufferedJsonWriter<CountingSink> number(sink);
+        number.number(value);
+        number.flush();
+        CHECK(sink.body == "null");
+        CHECK(!deserializeJson(document, sink.body) && document.isNull());
+    }
 
     // Exercise exact boundaries, partial final chunks and many tiny writes.
     for (size_t length : {0U, 1U, 255U, 256U, 257U, 511U, 512U, 513U, 8192U}) {

@@ -89,6 +89,47 @@ static void parserTests() {
     CHECK(formatKstDate(previous) == "20261231" && previous.tm_hour == 23);
 }
 
+static void numericFieldTests() {
+    const auto checkField = [](const std::string& category, const std::string& value, float expected) {
+        const std::string observation = "{\"category\":\"" + category + "\",\"obsrValue\":\"" + value + "\"}";
+        MemoryClient current(http(envelope("{\"category\":\"T1H\",\"obsrValue\":\"-2.1\"}," + observation)));
+        BoundedHttpReader response(current, serviceWatchdog);
+        float temperature, rain, humidity;
+        int pty;
+        CHECK(response.begin() && parseKmaCurrentStream(response, temperature, rain, humidity, pty));
+        CHECK(std::fabs(temperature + 2.1F) < 0.001F);
+        if (category == "REH") CHECK(humidity == expected);
+        if (category == "RN1") CHECK(rain == expected);
+        if (category == "PTY") CHECK(pty == static_cast<int>(expected));
+
+        MemoryClient forecast(http(envelope(item("T1H", "-2.1") + ',' + item("SKY", "1") + ',' + item(category, value))));
+        BoundedHttpReader stream(forecast, serviceWatchdog);
+        std::array<WeatherClient::ForecastEntry, KMA_FORECAST_BUFFER_COUNT> entries{};
+        CHECK(stream.begin() && parseKmaForecastStream(stream, entries));
+        CHECK(entries[0].hasTemperature && std::fabs(entries[0].temperature + 2.1F) < 0.001F);
+        if (category == "REH") CHECK(entries[0].humidity == expected);
+        if (category == "RN1") CHECK(entries[0].rain == expected && entries[0].precipitation == expected);
+        if (category == "PTY") CHECK(entries[0].weatherCode == mapKmaWeatherCode(1, static_cast<int>(expected)));
+    };
+    for (const char* value : {"1e30", "NaN", "inf", "-999", "-1", "101", "80junk", "", "80%"})
+        checkField("REH", value, -1);
+    checkField("REH", "0", 0);
+    checkField("REH", "100", 100);
+    checkField("REH", " 75.5 ", 75.5F);
+    for (const char* value : {"1e30", "NaN", "inf", "-999", "-1", "1001", "30junk", "30~20mm", "30~1001mm"})
+        checkField("RN1", value, 0);
+    checkField("RN1", "강수없음", 0);
+    checkField("RN1", "1.2", 1.2F);
+    checkField("RN1", "1.0mm 미만", 1);
+    checkField("RN1", "30.0~50.0mm", 30);
+    checkField("RN1", "50.0mm 이상", 50);
+    checkField("RN1", " 50.0 mm 이상 ", 50);
+    for (const char* value : {"1e30", "999999999999999999999", "NaN", "-1", "8", "1junk", ""})
+        checkField("PTY", value, 0);
+    checkField("PTY", "5", 5);
+    checkField("PTY", " 7 ", 7);
+}
+
 static void httpTests() {
     for (const std::string& bad : {
         std::string("HTTP/1.1 2000\r\n\r\n"),
@@ -354,5 +395,5 @@ static void freshnessTests() {
     refresh(wrap);
 }
 
-static void tests() { parserTests(); httpTests(); skyContinuityTests(); freshnessTests(); lifecycleTests(); }
+static void tests() { parserTests(); numericFieldTests(); httpTests(); skyContinuityTests(); freshnessTests(); lifecycleTests(); }
 int main() { return runTests(tests, "weather/HTTP/lifecycle"); }

@@ -58,13 +58,49 @@ static void serviceWatchdog() {
     delay(1);
 }
 
-static auto parseOptionalFloat(const char* value, float fallback = 0.0F) -> float {
-    if (value == nullptr || value[0] == '\0') {
-        return fallback;
-    }
+static bool parseNumberPrefix(const char* value, float& number, const char*& suffix) {
+    if (value == nullptr || value[0] == '\0') return false;
     char* end = nullptr;
-    const float parsed = strtof(value, &end);
-    return end != value && std::isfinite(parsed) && parsed > -900.0F ? parsed : fallback;
+    number = strtof(value, &end);
+    if (end == value || !std::isfinite(number)) return false;
+    while (isspace(static_cast<unsigned char>(*end))) ++end;
+    suffix = end;
+    return true;
+}
+
+static float parseHumidity(const char* value) {
+    float humidity;
+    const char* suffix;
+    return parseNumberPrefix(value, humidity, suffix) && *suffix == '\0' && humidity >= 0.0F && humidity <= 100.0F
+               ? humidity : -1.0F;
+}
+
+static float parseRainAmount(const char* value) {
+    float rain;
+    const char* suffix;
+    if (!parseNumberPrefix(value, rain, suffix) || rain < 0.0F || rain > 1000.0F) return 0.0F;
+    if (*suffix == '\0') return rain;
+    // KMA forecast RN1 also uses "1.0mm 미만", "30.0~50.0mm"
+    // and "50.0mm 이상". Retain their numeric lower bound.
+    if (*suffix == '~') {
+        float upper;
+        if (!parseNumberPrefix(suffix + 1, upper, suffix) || upper < rain || upper > 1000.0F) return 0.0F;
+    }
+    if (strncmp(suffix, "mm", 2) != 0) return 0.0F;
+    suffix += 2;
+    while (isspace(static_cast<unsigned char>(*suffix))) ++suffix;
+    if (strncmp(suffix, "미만", sizeof("미만") - 1) == 0) suffix += sizeof("미만") - 1;
+    else if (strncmp(suffix, "이상", sizeof("이상") - 1) == 0) suffix += sizeof("이상") - 1;
+    while (isspace(static_cast<unsigned char>(*suffix))) ++suffix;
+    return *suffix == '\0' ? rain : 0.0F;
+}
+
+static int parsePrecipitationType(const char* value) {
+    if (value == nullptr || *value == '\0') return 0;
+    char* end = nullptr;
+    const long type = strtol(value, &end, 10);
+    while (isspace(static_cast<unsigned char>(*end))) ++end;
+    return end != value && *end == '\0' && type >= 0 && type <= 7 ? static_cast<int>(type) : 0;
 }
 
 static bool parseTemperature(const char* value, float& temperature) {
@@ -323,12 +359,12 @@ static bool applyKmaForecastObject(const char* objectJson,
     if (strcmp(category, "T1H") == 0) {
         entry.hasTemperature = parseTemperature(fcstValue, entry.temperature);
     } else if (strcmp(category, "RN1") == 0) {
-        entry.rain = parseOptionalFloat(fcstValue, 0.0F);
+        entry.rain = parseRainAmount(fcstValue);
         entry.precipitation = entry.rain;
     } else if (strcmp(category, "REH") == 0) {
-        entry.humidity = parseOptionalFloat(fcstValue, -1.0F);
+        entry.humidity = parseHumidity(fcstValue);
     } else if (strcmp(category, "PTY") == 0) {
-        const int pty = atoi(fcstValue);
+        const int pty = parsePrecipitationType(fcstValue);
         if (pty != 0) {
             entry.weatherCode = mapKmaWeatherCode(3, pty);
         }
@@ -388,11 +424,11 @@ static bool parseKmaCurrentStream(BoundedHttpReader& response,
         if (strcmp(category, "T1H") == 0) {
             sawTemperature = parseTemperature(value, currentTemperature);
         } else if (strcmp(category, "RN1") == 0) {
-            currentRain = std::max(0.0F, parseOptionalFloat(value));
+            currentRain = parseRainAmount(value);
         } else if (strcmp(category, "REH") == 0) {
-            currentHumidity = parseOptionalFloat(value, -1.0F);
+            currentHumidity = parseHumidity(value);
         } else if (strcmp(category, "PTY") == 0) {
-            currentPty = atoi(value);
+            currentPty = parsePrecipitationType(value);
         }
     }
     return response.complete() && objects.complete() && responseOk && sawTemperature;

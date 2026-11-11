@@ -67,9 +67,7 @@ static void sendJsonEscapedString(WeatherJsonWriter& output, const String& value
 }
 
 static void sendJsonFloat(WeatherJsonWriter& output, float value, uint8_t decimals = 1) {
-    char buffer[24] = {};
-    dtostrf(value, 0, decimals, buffer);
-    sendJsonContent(output, buffer);
+    output.number(value, decimals);
 }
 
 static void sendJsonInt(WeatherJsonWriter& output, long value) {

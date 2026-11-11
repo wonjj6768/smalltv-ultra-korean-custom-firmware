@@ -3,6 +3,8 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <cmath>
+#include <cstdio>
 #include <cstring>
 
 // ESP8266WebServer sends each sendContent() call as a separate HTTP chunk.
@@ -51,6 +53,20 @@ class BufferedJsonWriter {
             }
         }
         append("\"");
+    }
+
+    void number(float value, uint8_t decimals = 1) {
+        if (!std::isfinite(value) || decimals > 6) {
+            append("null");
+            return;
+        }
+        char buffer[32];
+        const int length = std::snprintf(buffer, sizeof(buffer), "%.*f", decimals, static_cast<double>(value));
+        if (length < 0 || static_cast<size_t>(length) >= sizeof(buffer)) {
+            append("null");
+            return;
+        }
+        append(buffer, static_cast<size_t>(length));
     }
 
     // Call before chunkedResponseFinalize(); an empty flush must not terminate
