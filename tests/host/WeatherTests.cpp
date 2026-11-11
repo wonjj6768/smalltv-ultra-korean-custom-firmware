@@ -31,6 +31,24 @@ class MemoryClient : public Client {
     uint64_t responseAvailableMs = 0;
 };
 
+// ESP8266 available() can yield after observing an empty receive buffer. The
+// final packet and FIN may arrive during that yield, so connected() is already
+// false even though another available() would expose buffered bytes.
+class FinalPacketClient : public MemoryClient {
+   public:
+    FinalPacketClient(std::string bytes, size_t packetAt) : MemoryClient(std::move(bytes)), packetAt(packetAt) {}
+    int available() override {
+        if (offset == packetAt && !finalPacketDelivered) {
+            finalPacketDelivered = true;
+            return 0;
+        }
+        return MemoryClient::available();
+    }
+    bool connected() override { return !finalPacketDelivered; }
+    size_t packetAt;
+    bool finalPacketDelivered = false;
+};
+
 static std::string http(const std::string& body) {
     return "HTTP/1.0 200 OK\r\nContent-Length: " + std::to_string(body.size()) + "\r\n\r\n" + body;
 }
@@ -149,6 +167,20 @@ static void numericFieldTests() {
 }
 
 static void httpTests() {
+    const std::string currentBody = envelope("{\"category\":\"T1H\",\"obsrValue\":\"4.4\"}");
+    for (const std::string& wire : {http(currentBody), "HTTP/1.0 200 OK\r\n\r\n" + currentBody}) {
+        const size_t headerEnd = wire.find("\r\n\r\n") + 4;
+        for (const size_t packetAt : {size_t{1}, size_t{10}, headerEnd - 1, headerEnd,
+                                     headerEnd + currentBody.size() / 3, wire.size() - 1}) {
+            FinalPacketClient client(wire, packetAt);
+            BoundedHttpReader response(client, serviceWatchdog);
+            float temperature, rain, humidity;
+            int pty;
+            CHECK(response.begin() && parseKmaCurrentStream(response, temperature, rain, humidity, pty));
+            CHECK(client.finalPacketDelivered && response.complete());
+            CHECK(response.bodyBytes() == currentBody.size() && std::fabs(temperature - 4.4F) < 0.001F);
+        }
+    }
     for (const std::string& bad : {
         std::string("HTTP/1.1 2000\r\n\r\n"),
         std::string("HTTP/1.0 200 OK\r\nContent-Length: 70000\r\n\r\n"),

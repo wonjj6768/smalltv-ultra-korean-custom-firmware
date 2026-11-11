@@ -134,7 +134,10 @@ class BoundedHttpReader {
                 const int value = _client.read();
                 if (value >= 0) { _lastData = millis(); return value; }
             }
-            if (!_client.connected()) return -1;
+            // available() may yield after seeing an empty buffer. A final
+            // packet plus FIN can arrive in that yield; drain those bytes
+            // even when connected() now reports a closed socket.
+            if (!_client.connected() && !_client.available()) return -1;
             delay(1);
         }
         return -1;
