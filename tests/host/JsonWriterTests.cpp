@@ -1,4 +1,5 @@
 #include "TestSupport.h"
+#define HEX 16 // Arduino Print.h also defines this macro.
 #include "web/BufferedJsonWriter.h"
 #include <ArduinoJson.h>
 #include <algorithm>

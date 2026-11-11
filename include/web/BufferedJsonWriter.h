@@ -30,7 +30,7 @@ class BufferedJsonWriter {
 
     void quoted(const char* value, size_t length) {
         append("\"");
-        static constexpr char HEX[] = "0123456789abcdef";
+        static constexpr char hexDigits[] = "0123456789abcdef";
         for (size_t i = 0; i < length; ++i) {
             const auto c = static_cast<uint8_t>(value[i]);
             switch (c) {
@@ -43,7 +43,7 @@ class BufferedJsonWriter {
                 case '\t': append("\\t"); break;
                 default:
                     if (c < 0x20) {
-                        const char escaped[] = {'\\', 'u', '0', '0', HEX[c >> 4], HEX[c & 0xf]};
+                        const char escaped[] = {'\\', 'u', '0', '0', hexDigits[c >> 4], hexDigits[c & 0xf]};
                         append(escaped, sizeof(escaped));
                     } else {
                         append(value + i, 1); // Retain UTF-8 bytes unchanged.
