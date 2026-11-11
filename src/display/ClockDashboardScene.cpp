@@ -366,7 +366,7 @@ auto buildScene(const Input& input) -> Scene {
             scene.locationName = derivedLocation;
         }
     }
-    scene.weatherIconCode = input.weather.currentWeatherCode;
+    scene.weatherIconCode = input.weather.stale ? -1 : input.weather.currentWeatherCode;
     scene.todayHighLabel = formatTodayHighLabel(input.weather, input.now, input.validTime);
 
     const long currentHourSerial = input.validTime ? currentLocalHourSerial(input.now) : -1;

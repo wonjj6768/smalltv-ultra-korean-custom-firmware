@@ -360,6 +360,24 @@ int main(int argc, char** argv) {
     auto assertFrame = [](bool ok, const char* description) {
         if (!ok) { std::cerr << "FAIL display: " << description << '\n'; std::exit(1); }
     };
+    assertFrame(surface->nonBlackPixels(188, 0, 52, 44) > 0, "fresh current icon must be visible");
+    assertFrame(surface->saveBMP(std::filesystem::path(outputPath).parent_path() / "display-fresh.bmp"), "save fresh preview");
+    weather.mutableSnapshot().stale = true;
+    DisplayManager::invalidateWeather(); DisplayManager::update();
+    assertFrame(surface->saveBMP(std::filesystem::path(outputPath).parent_path() / "display-stale.bmp"), "save stale preview");
+    assertFrame(surface->nonBlackPixels(188, 0, 52, 44) == 0, "stale current icon must be cleared");
+    assertFrame(surface->nonBlackPixels(118, 0, 66, 20) > 0, "valid daily high must remain visible");
+    weather.mutableSnapshot().stale = false;
+    DisplayManager::invalidateWeather(); DisplayManager::update();
+    assertFrame(surface->nonBlackPixels(188, 0, 52, 44) > 0, "fresh current icon must return after recovery");
+    weather.mutableSnapshot().hasData = false;
+    DisplayManager::invalidateWeather(); DisplayManager::update();
+    assertFrame(surface->nonBlackPixels(188, 0, 52, 44) == 0, "unavailable current icon must be cleared after invalidation");
+    assertFrame(surface->nonBlackPixels(118, 4, 66, 20) == 0, "unavailable daily high must not leave old text");
+    assertFrame(surface->nonBlackPixels(6, 136, 54, 99) == 0, "unavailable forecast must not leave old pixels");
+    weather.mutableSnapshot().hasData = true;
+    DisplayManager::invalidateWeather(); DisplayManager::update();
+    std::cout << "PASS production display stale-icon clearing and daily-high preservation\n";
     auto frame = surface->checksum();
     g_simMs = 25ULL * 86400000ULL;
     ++g_hostNow;
@@ -410,6 +428,9 @@ int main(int argc, char** argv) {
                 g_hostNow += 60; g_simMs += 60000;
                 if (minute % 15 == 0) {
                     applyWeatherPreset(weather.mutableSnapshot(), "clear", g_hostNow);
+                    // Exercise repeated visibility transitions. The 90-minute
+                    // monotonic age policy itself is covered by WeatherTests.
+                    weather.mutableSnapshot().stale = (minute / 15) % 2 != 0;
                     DisplayManager::invalidateWeather();
                 }
                 DisplayManager::update();

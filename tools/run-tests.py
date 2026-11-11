@@ -72,7 +72,7 @@ def main():
                         str(ROOT / 'tests/host' / (name + '.cpp')), '-o', str(executable)],
                        cwd=ROOT, check=True)
         subprocess.run([str(executable)], cwd=ROOT, check=True)
-    for script in ('ntp-handler', 'ota-integrity', 'ota-handler', 'wifi-handler'):
+    for script in ('ntp-handler', 'clock-handler', 'ota-integrity', 'ota-handler', 'wifi-handler'):
         subprocess.run(['node', f'tests/{script}.test.cjs'], cwd=ROOT, check=True)
     for script in ('device-soak', 'web-assets'):
         subprocess.run([sys.executable, f'tests/{script}.test.py'], cwd=ROOT, check=True, stderr=subprocess.STDOUT)

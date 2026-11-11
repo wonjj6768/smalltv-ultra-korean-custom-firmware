@@ -80,8 +80,7 @@ static String g_clockTitleCache;
 static String g_clockPrimaryTimeCache;
 static String g_clockSecondaryBlockCache;
 static String g_clockDateCache;
-static String g_weatherTitleCache;
-static String g_weatherCurrentCache;
+static bool g_weatherNeedsRedraw = true;
 static String g_todayHighCache;
 static uint8_t g_lastAppliedBrightness = 0xFF;
 static unsigned long g_nextBrightnessScheduleCheckMs = 0;
@@ -262,8 +261,7 @@ static void lcdResetClockLayoutCache() {
     g_clockPrimaryTimeCache = "";
     g_clockSecondaryBlockCache = "";
     g_clockDateCache = "";
-    g_weatherTitleCache = "";
-    g_weatherCurrentCache = "";
+    g_weatherNeedsRedraw = true;
     g_todayHighCache = "";
     g_waitLine1Cache = "";
     g_waitLine2Cache = "";
@@ -395,8 +393,7 @@ static void lcdFlushClockCanvases() {
 }
 
 static void lcdResetWeatherCache() {
-    g_weatherTitleCache = "";
-    g_weatherCurrentCache = "";
+    g_weatherNeedsRedraw = true;
     g_todayHighCache = "";
     g_currentWeatherIconCache = -999;
     g_currentUmbrellaBadgeCache = false;
@@ -521,6 +518,7 @@ static auto lcdReadPackedAlpha(const uint8_t* bitmap, size_t pixelIndex, uint8_t
 }
 
 static auto lcdShouldShowUmbrellaBadge(const WeatherClient::Snapshot& weather) -> bool {
+    if (weather.stale) return false;
     if (weather.currentPrecipitation > 0.0F || weather.currentRain > 0.0F) {
         return true;
     }
@@ -750,6 +748,7 @@ static auto lcdBuildClockDashboardScene(time_t now, bool validTime, bool showClo
     if (showWeather && weatherClient != nullptr) {
         const WeatherClient::Snapshot& weather = weatherClient->getSnapshot();
         input.weather.hasData = weather.hasData;
+        input.weather.stale = weather.stale;
         input.weather.isRaining = weather.isRaining;
         input.weather.currentTemperature = weather.currentTemperature;
         input.weather.currentRain = weather.currentRain;
@@ -762,7 +761,6 @@ static auto lcdBuildClockDashboardScene(time_t now, bool validTime, bool showClo
         input.weather.currentWeatherCode = weather.currentWeatherCode;
         input.weather.timezone = weather.timezone.length() != 0 ? weather.timezone.c_str() : configManager.getWeatherTimezone();
         input.weather.locationName = configManager.getWeatherLocationName();
-        input.weather.status = weather.status.c_str();
 
         const size_t forecastCopyCount = std::min(input.weather.forecast.size(), weather.forecast.size());
         for (size_t i = 0; i < forecastCopyCount; ++i) {
@@ -819,6 +817,7 @@ static void lcdDrawClockInner() {
         lcdResetClockLayoutCache();
         g_clockLastLayoutKey = layoutKey;
     }
+    const bool forceWeatherRedraw = forceStaticRedraw || g_weatherNeedsRedraw;
 
     Arduino_GFX* clockTarget = &g_lcd;
     const ClockDashboard::Scene scene = lcdBuildClockDashboardScene(now, validTime, showClock, showWeather);
@@ -887,7 +886,7 @@ static void lcdDrawClockInner() {
     constexpr uint8_t TODAY_HIGH_SIZE = 2;
     constexpr int16_t TODAY_HIGH_HEIGHT = 20;
     const int16_t todayHighWidth = static_cast<int16_t>(currentIconX - TODAY_HIGH_X - 4);
-    if (g_todayHighCache != todayHighLabel) {
+    if (forceWeatherRedraw || g_todayHighCache != todayHighLabel) {
         clockTarget->fillRect(TODAY_HIGH_X, TODAY_HIGH_Y, todayHighWidth, TODAY_HIGH_HEIGHT, LCD_BLACK);
         if (!todayHighLabel.isEmpty() && todayHighWidth > 0) {
             const String trimmedHigh = lcdTrimTextToWidth(clockTarget, todayHighLabel, TODAY_HIGH_SIZE, todayHighWidth);
@@ -1005,9 +1004,6 @@ static void lcdDrawClockInner() {
         g_clockDateCache = clockDateKey;
     }
 
-    g_weatherTitleCache = "";
-    g_weatherCurrentCache = "";
-
     for (int16_t index = 0; index < static_cast<int16_t>(scene.weatherForecastVisuals.size()); ++index) {
         const auto& visual = scene.weatherForecastVisuals[static_cast<size_t>(index)];
         String cacheKey;
@@ -1016,7 +1012,7 @@ static void lcdDrawClockInner() {
                                  std::to_string(visual.weatherCode));
         }
 
-        if (g_weatherForecastCache[static_cast<size_t>(index)] == cacheKey) {
+        if (!forceWeatherRedraw && g_weatherForecastCache[static_cast<size_t>(index)] == cacheKey) {
             continue;
         }
 
@@ -1048,8 +1044,9 @@ static void lcdDrawClockInner() {
 
         g_weatherForecastCache[static_cast<size_t>(index)] = cacheKey;
     }
-    lcdDrawClockDashboardIcons(&g_lcd, scene, forceStaticRedraw, true);
+    lcdDrawClockDashboardIcons(&g_lcd, scene, forceWeatherRedraw, true);
     lcdFlushClockCanvases();
+    g_weatherNeedsRedraw = false;
     g_lastClockStaticMinute = minuteTick;
 }
 
@@ -1379,7 +1376,7 @@ static void lcdDrawClockDashboardIcons(Arduino_GFX* target, const ClockDashboard
             g_currentWeatherIconCache = scene.weatherIconCode;
             g_currentUmbrellaBadgeCache = showUmbrella;
         }
-    } else if (scene.weatherIconCode < 0 && (!useCache || g_currentWeatherIconCache != -999)) {
+    } else if (scene.weatherIconCode < 0 && (!useCache || forceRedraw || g_currentWeatherIconCache != -999)) {
         target->fillRect(currentIconX, CURRENT_WEATHER_ICON_Y, ClockDashboard::CURRENT_ICON_SIZE,
                          ClockDashboard::CURRENT_ICON_SIZE, LCD_BLACK);
         if (useCache) {

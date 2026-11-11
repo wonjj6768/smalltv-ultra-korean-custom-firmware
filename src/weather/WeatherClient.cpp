@@ -41,6 +41,7 @@ static constexpr unsigned long DISPLAY_PUMP_INTERVAL_MS = 100UL;
 static constexpr unsigned long KMA_DNS_CACHE_TTL_MS = 6UL * 60UL * 60UL * 1000UL;
 static constexpr uint32_t KMA_DNS_TIMEOUT_MS = 3000;
 static constexpr time_t KMA_SKY_CACHE_MAX_AGE_SECONDS = 90L * 60L;
+static constexpr uint32_t WEATHER_STALE_AFTER_MS = 90UL * 60UL * 1000UL;
 
 static void serviceWatchdog() {
     static uint32_t lastServiceMs = 0;
@@ -501,6 +502,7 @@ WeatherClient::WeatherClient() = default;
 
 void WeatherClient::begin() {
     _snapshot = Snapshot{};
+    _lastSuccessfulRefreshMs = 0;
     _snapshot.status = "weather idle";
     _nextRefreshMs = millis() + WEATHER_INITIAL_RETRY_MS;
 }
@@ -520,6 +522,13 @@ void WeatherClient::loop() {
             _nextRefreshMs = millis();
             DisplayManager::invalidateWeather();
         }
+    }
+    // Use elapsed device time so an NTP correction cannot keep old observations
+    // fresh. Latch expiry until new data arrives, including across millis wrap.
+    if (_snapshot.hasData && !_snapshot.stale &&
+        Timing::elapsed(millis(), _lastSuccessfulRefreshMs) >= WEATHER_STALE_AFTER_MS) {
+        _snapshot.stale = true;
+        DisplayManager::invalidateWeather();
     }
     if (!configManager.isWeatherEnabled()) {
         _snapshot.fetching = false;
@@ -560,6 +569,7 @@ void WeatherClient::requestRefresh(unsigned long delayMs) {
 void WeatherClient::configurationChanged() {
     _refreshPhase = RefreshPhase::Idle;
     _snapshot = Snapshot{};
+    _lastSuccessfulRefreshMs = 0;
     _highBaseKey = "";
     _failures = 0;
     _refreshRequested = false;
@@ -852,6 +862,8 @@ WeatherClient::StepResult WeatherClient::fetchKmaForecastStep() {
     }
 
     _snapshot.hasData = true;
+    _snapshot.stale = false;
+    _lastSuccessfulRefreshMs = millis();
     _snapshot.lastUpdated = time(nullptr);
     _snapshot.status = "ok";
     _snapshot.source = "KMA APIHub";

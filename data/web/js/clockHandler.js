@@ -247,6 +247,7 @@ function clockHandler() {
             ? `강수 ${precipitation.toFixed(1)}mm`
             : "비 없음";
         this.currentSummary = `${data.currentTemperature}℃ · ${rainSummary} · 습도 ${humidity}%`;
+        if (data.stale) this.currentSummary += " · 날씨 갱신 지연";
         this.forecastSummary = (data.forecast || []).map((entry) => {
           const hour = this.formatForecastHour(entry.time);
           const forecastPrecipitation = Number(entry.precipitation || 0);
@@ -258,7 +259,7 @@ function clockHandler() {
         });
         return true;
       } catch (err) {
-        this.weatherStatus = this.weatherStatus || "weather status unavailable";
+        this.weatherStatus = "weather status unavailable";
         this.weatherSource = this.weatherSource || "KMA APIHub";
         console.error(err);
         return false;

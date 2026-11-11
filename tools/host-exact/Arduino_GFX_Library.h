@@ -39,6 +39,16 @@ class Arduino_ST7789 : public Arduino_GFX {
         for (uint16_t pixel : pixels_) { result ^= pixel; result *= 1099511628211ULL; }
         return result;
     }
+    auto nonBlackPixels(int16_t x, int16_t y, int16_t width, int16_t height) const -> size_t {
+        size_t count = 0;
+        for (int16_t row = y; row < y + height; ++row) {
+            for (int16_t column = x; column < x + width; ++column) {
+                if (row >= 0 && column >= 0 && row < raw_height_ && column < raw_width_ &&
+                    pixels_[static_cast<size_t>(row) * raw_width_ + column] != 0) ++count;
+            }
+        }
+        return count;
+    }
 
     auto writePixelPreclipped(int16_t x, int16_t y, uint16_t color) -> void override {
         int16_t tx = x;

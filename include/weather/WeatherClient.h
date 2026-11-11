@@ -42,6 +42,7 @@ class WeatherClient {
         float currentPm25Aqi = 0.0F;
         float currentOzoneAqi = 0.0F;
         bool hasTodayHighTemperature = false;
+        bool stale = false;
         float todayHighTemperature = 0.0F;
         String todayHighDate;
         int currentWeatherCode = -1;
@@ -89,6 +90,7 @@ class WeatherClient {
 
     Snapshot _snapshot;
     unsigned long _nextRefreshMs = 0;
+    uint32_t _lastSuccessfulRefreshMs = 0;
     String _calendarDate;
     String _highBaseKey;
     uint8_t _failures = 0;

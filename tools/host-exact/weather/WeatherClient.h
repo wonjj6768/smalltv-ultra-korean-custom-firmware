@@ -34,6 +34,7 @@ class WeatherClient {
         float currentPm25Aqi = 0.0F;
         float currentOzoneAqi = 0.0F;
         bool hasTodayHighTemperature = false;
+        bool stale = false;
         float todayHighTemperature = 0.0F;
         String todayHighDate;
         int currentWeatherCode = -1;

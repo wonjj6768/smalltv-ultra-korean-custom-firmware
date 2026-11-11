@@ -3,6 +3,7 @@
 #define time test_time
 #include "../../src/weather/WeatherClient.cpp"
 #undef time
+#include "../../src/display/ClockDashboardScene.cpp"
 
 ConfigManager configManager;
 bool WiFiManager::isConnected() { return WiFi.online; }
@@ -233,6 +234,7 @@ static void skyContinuityTests() {
 }
 
 static void lifecycleTests() {
+    highRequests = 0;
     g_simMs = 0;
     setUtc(utc(2026, 11, 11, 6));  // 15:00 KST
     WiFiClient::provider = weatherResponse;
@@ -280,5 +282,77 @@ static void lifecycleTests() {
                 weather.successfulRefreshes(), highRequests, WiFiClient::maxActive);
 }
 
-static void tests() { parserTests(); httpTests(); skyContinuityTests(); lifecycleTests(); }
+static ClockDashboard::Scene sceneFromSnapshot(const WeatherClient::Snapshot& snapshot) {
+    ClockDashboard::Input input;
+    input.showClock = input.showWeather = input.validTime = true;
+    input.now = test_time(nullptr);
+    input.weather.hasData = snapshot.hasData;
+    input.weather.stale = snapshot.stale;
+    input.weather.currentWeatherCode = snapshot.currentWeatherCode;
+    input.weather.hasTodayHighTemperature = snapshot.hasTodayHighTemperature;
+    input.weather.todayHighTemperature = snapshot.todayHighTemperature;
+    input.weather.todayHighDate = snapshot.todayHighDate.c_str();
+    for (size_t i = 0; i < snapshot.forecast.size(); ++i) {
+        input.weather.forecast[i].hasData = snapshot.forecast[i].timestamp > 0;
+        input.weather.forecast[i].timestamp = snapshot.forecast[i].timestamp;
+        input.weather.forecast[i].temperature = snapshot.forecast[i].temperature;
+        input.weather.forecast[i].weatherCode = snapshot.forecast[i].weatherCode;
+    }
+    return ClockDashboard::buildScene(input);
+}
+
+static void freshnessTests() {
+#ifdef _WIN32
+    _putenv_s("TZ", "KST-9"); _tzset();
+#else
+    setenv("TZ", "KST-9", 1); tzset();
+#endif
+    g_simMs = 0;
+    setUtc(utc(2026, 11, 11, 6));
+    WiFi.online = true;
+    WiFiClient::provider = weatherResponse;
+    const auto refresh = [](WeatherClient& weather) {
+        weather.requestRefresh();
+        for (int step = 0; step < 8; ++step) { weather.loop(); delay(250); }
+        CHECK(weather.getSnapshot().hasData && !weather.getSnapshot().stale);
+    };
+    WeatherClient weather; weather.begin(); refresh(weather);
+    CHECK(sceneFromSnapshot(weather.getSnapshot()).weatherIconCode >= 0);
+    WiFi.online = false;
+    const auto requestsBefore = WiFiClient::requests;
+    for (int minute = 0; minute < 180; ++minute) { delay(60000); weather.loop(); }
+    CHECK(weather.getSnapshot().hasData && weather.getSnapshot().stale);
+    const auto offline = sceneFromSnapshot(weather.getSnapshot());
+    CHECK(offline.weatherIconCode == -1 && offline.todayHighLabel == "↑8");
+    CHECK(offline.weatherForecastVisuals[0].hasData); // Still-valid cached forecasts remain available.
+    CHECK(WiFiClient::requests == requestsBefore);
+    WiFi.online = true; refresh(weather);
+    CHECK(sceneFromSnapshot(weather.getSnapshot()).weatherIconCode >= 0);
+
+    WiFi.online = false;
+    delay(89UL * 60000UL); weather.loop();
+    CHECK(!weather.getSnapshot().stale);
+    setUtc(utc(2026, 11, 11, 8)); // Move wall clock backwards without resetting data age.
+    weather.loop(); CHECK(!weather.getSnapshot().stale);
+    delay(61000); weather.loop(); CHECK(weather.getSnapshot().stale);
+    g_simMs += static_cast<uint64_t>(UINT32_MAX) + 1;
+    weather.loop(); CHECK(weather.getSnapshot().stale); // Expiry cannot turn fresh again after wrap.
+
+    g_simMs = UINT32_MAX - 60000ULL;
+    setUtc(utc(2026, 11, 11, 6));
+    WiFi.online = true;
+    WeatherClient wrap; wrap.begin(); refresh(wrap);
+    WiFi.online = false;
+    delay(WEATHER_STALE_AFTER_MS); wrap.loop();
+    CHECK(wrap.getSnapshot().stale);
+    WiFi.online = true; refresh(wrap);
+    WiFiClient::provider = [](const std::string&) { return "HTTP/1.0 503 Unavailable\r\nContent-Length: 0\r\n\r\n"; };
+    delay(WEATHER_STALE_AFTER_MS); wrap.loop();
+    for (int step = 0; step < 8; ++step) { wrap.loop(); delay(250); }
+    CHECK(wrap.getSnapshot().stale && wrap.failedRefreshes() > 0); // Service outage with Wi-Fi still connected.
+    WiFiClient::provider = weatherResponse;
+    refresh(wrap);
+}
+
+static void tests() { parserTests(); httpTests(); skyContinuityTests(); freshnessTests(); lifecycleTests(); }
 int main() { return runTests(tests, "weather/HTTP/lifecycle"); }

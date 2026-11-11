@@ -714,6 +714,7 @@ void handleSystemHealth(Webserver* webserver) {
         doc["weather_failures"] = weatherClient->failedRefreshes();
         const auto& weather = weatherClient->getSnapshot();
         doc["weather_last_updated"] = weather.lastUpdated;
+        doc["weather_stale"] = weather.stale;
         doc["weather_today_high_date"] = weather.todayHighDate;
         if (weather.hasTodayHighTemperature) doc["weather_today_high_temperature"] = weather.todayHighTemperature;
     }
@@ -1414,6 +1415,7 @@ void handleWeatherStatusGet(Webserver* webserver) {
         return;
     }
     setCorsHeaders(webserver);
+    webserver->raw().sendHeader("Cache-Control", "no-store");
 
     if (!webserver->raw().chunkedResponseModeStart(HTTP_CODE_OK, "application/json")) {
         webserver->raw().send(HTTP_CODE_INTERNAL_ERROR, "application/json", "{\"status\":\"error\",\"message\":\"chunked unavailable\"}");
@@ -1433,6 +1435,8 @@ void handleWeatherStatusGet(Webserver* webserver) {
     sendJsonEscapedString(webserver, weather.source);
     sendJsonContent(webserver, ",\"hasData\":");
     sendJsonContent(webserver, weather.hasData ? "true" : "false");
+    sendJsonContent(webserver, ",\"stale\":");
+    sendJsonContent(webserver, weather.stale ? "true" : "false");
     sendJsonContent(webserver, ",\"fetching\":");
     sendJsonContent(webserver, weather.fetching ? "true" : "false");
     sendJsonContent(webserver, ",\"currentTime\":");

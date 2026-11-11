@@ -25,6 +25,7 @@ struct ForecastEntry {
 
 struct WeatherInput {
     bool hasData = false;
+    bool stale = false;
     bool isRaining = false;
     float currentTemperature = 0.0F;
     float currentRain = 0.0F;
@@ -37,7 +38,6 @@ struct WeatherInput {
     int currentWeatherCode = -1;
     std::string timezone;
     std::string locationName;
-    std::string status;
     std::array<ForecastEntry, 5> forecast{};
 };
 
