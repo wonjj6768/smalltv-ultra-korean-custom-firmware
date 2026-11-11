@@ -9,7 +9,7 @@ import re
 import shutil
 import subprocess
 import sys
-from verify_artifacts import verify
+from verify_artifacts import checkout_version, verify, verify_firmware_version
 
 ROOT = Path(__file__).resolve().parents[1]
 OUTPUT = ROOT / 'outputs'
@@ -36,14 +36,13 @@ def main():
     for source in files.values():
         if not (ROOT / source).is_file():
             raise SystemExit(f'Missing build output: {source}')
-    version = subprocess.check_output(
-        ['git', 'describe', '--tags', '--always', '--dirty=-dev', '--broken=-dev', '--abbrev=8'],
-        cwd=ROOT, text=True).strip()
+    version = checkout_version()
     header = (ROOT / 'include/project_version.h').read_text(encoding='utf-8')
     match = re.search(r'^#define PROJECT_VER "([^"]+)"', header, re.MULTILINE)
     if not match or match.group(1) != version:
         raise SystemExit('The firmware version differs from the checkout. Rebuild firmware before packaging.')
     image = (ROOT / files['firmware.bin']).read_bytes()
+    verify_firmware_version(image, version)
     marker = b'SMALLTV_PERSONAL_WIFI_V1'
     if (marker in image) != args.personal:
         raise SystemExit('Selected firmware profile does not match the package profile.')
@@ -66,7 +65,7 @@ def main():
     debug_checksums = ''.join(f'{hashlib.sha256((OUTPUT / name).read_bytes()).hexdigest()}  {Path(name).name}\n'
                               for name in files if name.startswith('debug/'))
     (OUTPUT / 'debug/SHA256SUMS.txt').write_text(debug_checksums, encoding='ascii')
-    verification = verify(OUTPUT, args.personal)
+    verification = verify(OUTPUT, args.personal, version)
     subprocess.run(['node', 'tests/built-images.test.cjs', str(OUTPUT)], cwd=ROOT, check=True)
     subprocess.run([sys.executable, 'tools/test_bootloader.py', '--images', str(OUTPUT)], cwd=ROOT, check=True)
     verification['bootloaderSimulation'] = 'passed'

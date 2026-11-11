@@ -6,6 +6,7 @@ import gzip
 import hashlib
 import json
 import struct
+import subprocess
 from bootloader import MARKER as BOOTLOADER_MARKER
 from verify_web_filesystem import verify_web_filesystem
 
@@ -16,6 +17,20 @@ MARKER = b'SMALLTV_PERSONAL_WIFI_V1'
 def require(condition, message):
     if not condition:
         raise SystemExit(message)
+
+
+def checkout_version():
+    return subprocess.check_output(
+        ['git', 'describe', '--tags', '--always', '--dirty=-dev', '--broken=-dev', '--abbrev=8'],
+        cwd=ROOT, text=True).strip()
+
+
+def verify_firmware_version(data, expected):
+    # buildfs also regenerates project_version.h. Checking that header alone
+    # can therefore pair an old firmware binary with a new checkout/version.
+    require(bool(expected) and expected.encode('utf-8') + b'\0' in data,
+            'The firmware image version differs from the checkout. Rebuild firmware before packaging.')
+    return expected
 
 
 def firmware(path):
@@ -40,7 +55,7 @@ def firmware(path):
     return data
 
 
-def verify(directory, personal=False):
+def verify(directory, personal=False, expected_version=None):
     directory = directory.resolve()
     require(directory.is_relative_to(ROOT), 'Artifacts must stay inside this project')
     names = {'firmware.bin', 'littlefs.bin', 'littlefs.bin.gz', 'bridge-firmware.bin'}
@@ -52,6 +67,8 @@ def verify(directory, personal=False):
         seen.add(name)
     require(seen == names, 'Incomplete artifact checksum list')
     main = firmware(directory / 'firmware.bin')
+    expected_version = checkout_version() if expected_version is None else expected_version
+    verify_firmware_version(main, expected_version)
     bridge = firmware(directory / 'bridge-firmware.bin')
     require(BOOTLOADER_MARKER in main[:4096] and BOOTLOADER_MARKER in bridge[:4096],
             'The fixed SmallTV bootloader is missing. Rebuild main and bridge firmware.')
@@ -75,12 +92,14 @@ def verify(directory, personal=False):
         generic_path = ROOT / '.pio/build/esp12e/firmware.bin'
         require(generic_path.is_file(), 'Build standard firmware to verify profile separation')
         generic = firmware(generic_path)
+        verify_firmware_version(generic, expected_version)
         require(MARKER not in generic, 'Standard firmware contains a personal profile marker')
         password = profile['password'].encode()
         if password:
             require(password not in generic and password not in bridge and password not in raw,
                     'Personal credentials were found in a shared image')
-    result = {'profile': 'personal-wifi' if personal else 'standard', 'firmwareBytes': len(main),
+    result = {'profile': 'personal-wifi' if personal else 'standard', 'firmwareVersion': expected_version,
+              'firmwareBytes': len(main),
               'bridgeBytes': len(bridge), 'filesystemBytes': len(raw), 'compressedFilesystemBytes': len(compressed),
               'stagingBytes': capacity, 'checksums': 'passed', 'firmwareCrc': 'passed', 'fixedBootloader': 'present',
               'embeddedRecovery': 'passed', 'webAssetVersions': web_versions,

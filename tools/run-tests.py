@@ -74,7 +74,7 @@ def main():
         subprocess.run([str(executable)], cwd=ROOT, check=True)
     for script in ('ntp-handler', 'clock-handler', 'ota-integrity', 'ota-handler', 'wifi-handler'):
         subprocess.run(['node', f'tests/{script}.test.cjs'], cwd=ROOT, check=True)
-    for script in ('device-soak', 'web-assets'):
+    for script in ('device-soak', 'web-assets', 'artifact-version'):
         subprocess.run([sys.executable, f'tests/{script}.test.py'], cwd=ROOT, check=True, stderr=subprocess.STDOUT)
     json_headers = ROOT / '.pio/libdeps/esp12e/ArduinoJson/src'
     if json_headers.is_dir():
