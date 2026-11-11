@@ -674,6 +674,7 @@ void handleSystemHealth(Webserver* webserver) {
     doc["minimum_free_heap"] = SystemHealth::minimumHeap();
     doc["max_free_block"] = ESP.getMaxFreeBlockSize();
     doc["minimum_max_free_block"] = SystemHealth::minimumBlock();
+    doc["minimum_unused_stack"] = SystemHealth::minimumUnusedStack();
     doc["heap_fragmentation_percent"] = ESP.getHeapFragmentation();
     doc["longest_service_ms"] = SystemHealth::longestServiceMs();
     doc["reset_reason"] = ESP.getResetReason();

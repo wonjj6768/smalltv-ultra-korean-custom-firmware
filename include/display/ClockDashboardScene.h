@@ -59,7 +59,6 @@ struct Scene {
         bool hasData = false;
         std::string hourLabel;
         std::string temperatureLabel;
-        std::string conditionLabel;
         std::string precipitationLabel;
         int weatherCode = -1;
     };
@@ -67,16 +66,12 @@ struct Scene {
     std::string waitLine1;
     std::string waitLine2;
     std::string locationName;
-    std::string clockTitle;
     std::string clockTime;
     std::string clockPrimary;
     std::string clockSecondary;
     std::string clockSuffix;
     std::string clockDate;
-    std::string weatherTitle;
-    std::string weatherCurrent;
     std::string todayHighLabel;
-    std::array<std::string, 4> weatherForecast{};
     std::array<ForecastVisual, 4> weatherForecastVisuals{};
     int weatherIconCode = -1;
 };

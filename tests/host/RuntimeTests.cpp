@@ -11,10 +11,12 @@ static void tests() {
     for (uint64_t day = 0; day <= 65; ++day) uptime.tick(static_cast<uint32_t>(day * 86400000));
     CHECK(uptime.seconds(static_cast<uint32_t>(65ULL * 86400000)) == 65ULL * 86400);
     g_simMs = 1000;
+    ESP.stack = 3000;
     SystemHealth::loop();
-    ESP.heap = 10000; ESP.block = 8000; delay(1000); SystemHealth::loop();
-    ESP.heap = 24000; ESP.block = 18000; delay(1000); SystemHealth::loop();
+    ESP.heap = 10000; ESP.block = 8000; ESP.stack = 512; delay(1000); SystemHealth::loop();
+    ESP.heap = 24000; ESP.block = 18000; ESP.stack = 2000; delay(1000); SystemHealth::loop();
     CHECK(SystemHealth::minimumHeap() == 10000 && SystemHealth::minimumBlock() == 8000);
+    CHECK(SystemHealth::minimumUnusedStack() == 512);
 
     ClockDashboard::Input input;
     input.showClock = true; input.showWeather = true; input.validTime = true;
