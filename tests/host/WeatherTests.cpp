@@ -43,10 +43,10 @@ static std::string item(const std::string& category, const std::string& value, c
     return "{\"category\" : \"" + category + "\",\"fcstDate\":\"" + date + "\",\"fcstTime\":\"" + hour +
            "\",\"fcstValue\":\"" + value + "\"}";
 }
-static bool high(const std::string& body, float& temperature, String& date) {
+static bool high(const std::string& body, float& temperature, String& date, const char** failureReason = nullptr) {
     MemoryClient client(http(body));
     BoundedHttpReader response(client, serviceWatchdog);
-    return response.begin() && parseKmaDailyHighStream(response, "20261111", temperature, date);
+    return response.begin() && parseKmaDailyHighStream(response, "20261111", temperature, date, failureReason);
 }
 
 static void parserTests() {
@@ -65,20 +65,36 @@ static void parserTests() {
     CHECK(high(envelope(item("TMP", "35") + "," + item("TMX", "23")), temperature, date));
     CHECK(temperature == 23);
 
+    const char* reason = "old";
+    CHECK(high(valid, temperature, date, &reason) && reason == nullptr);
+    CHECK(!high(valid.substr(0, valid.size() - 1), temperature, date, &reason));
+    CHECK(std::strcmp(reason, "invalid-json") == 0);
+    CHECK(!high("{\"response\":{\"header\":{\"resultCode\":\"03\"}}}", temperature, date, &reason));
+    CHECK(std::strcmp(reason, "api-result") == 0);
+    CHECK(!high(envelope(item("TMP", "21")), temperature, date, &reason));
+    CHECK(std::strcmp(reason, "missing-data") == 0);
+    MemoryClient truncated("HTTP/1.0 200 OK\r\nContent-Length: " + std::to_string(valid.size() + 1) + "\r\n\r\n" + valid);
+    BoundedHttpReader truncatedResponse(truncated, serviceWatchdog);
+    CHECK(truncatedResponse.begin() && !parseKmaDailyHighStream(truncatedResponse, "20261111", temperature, date, &reason));
+    CHECK(std::strcmp(reason, "truncated") == 0);
+
     MemoryClient current(http(envelope("{\"category\":\"T1H\",\"obsrValue\":\"-12.3\"}")));
     BoundedHttpReader response(current, serviceWatchdog);
     float rain, humidity;
     int pty;
-    CHECK(response.begin() && parseKmaCurrentStream(response, temperature, rain, humidity, pty));
+    CHECK(response.begin() && parseKmaCurrentStream(response, temperature, rain, humidity, pty, &reason));
+    CHECK(reason == nullptr);
     CHECK(std::fabs(temperature + 12.3F) < 0.001F);
     MemoryClient missing(http(envelope("{\"category\":\"RN1\",\"obsrValue\":\"0\"}")));
     BoundedHttpReader noTemperature(missing, serviceWatchdog);
-    CHECK(noTemperature.begin() && !parseKmaCurrentStream(noTemperature, temperature, rain, humidity, pty));
+    CHECK(noTemperature.begin() && !parseKmaCurrentStream(noTemperature, temperature, rain, humidity, pty, &reason));
+    CHECK(std::strcmp(reason, "missing-data") == 0);
 
     MemoryClient forecast(http(envelope(item("SKY", "1") + "," + item("T1H", "-6"))));
     BoundedHttpReader fcst(forecast, serviceWatchdog);
     std::array<WeatherClient::ForecastEntry, KMA_FORECAST_BUFFER_COUNT> entries{};
-    CHECK(fcst.begin() && parseKmaForecastStream(fcst, entries));
+    CHECK(fcst.begin() && parseKmaForecastStream(fcst, entries, &reason));
+    CHECK(reason == nullptr);
     CHECK(entries[0].hasTemperature && entries[0].temperature == -6);
 
     for (int hour = 3; hour < 24; ++hour) {

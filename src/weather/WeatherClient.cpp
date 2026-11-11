@@ -383,8 +383,26 @@ static bool applyKmaForecastObject(const char* objectJson,
     return true;
 }
 
+static bool finishKmaParse(const BoundedHttpReader& response, const KmaObjectStream& objects,
+                          bool responseOk, bool hasData, const char** failureReason) {
+    const char* reason = !response.complete() ? response.errorName() :
+                         !objects.complete() ? "invalid-json" :
+                         !responseOk ? "api-result" : !hasData ? "missing-data" : nullptr;
+    if (failureReason != nullptr) *failureReason = reason;
+    return reason == nullptr;
+}
+
+static void logKmaResponseFailure(const char* kind, const BoundedHttpReader& response, const char* reason) {
+    char warning[64];
+    snprintf(warning, sizeof(warning), "KMA %s HTTP %u, %uB %lums %s", kind, response.statusCode(),
+             static_cast<unsigned>(response.bodyBytes()), static_cast<unsigned long>(response.elapsedMs()),
+             reason != nullptr ? reason : response.errorName());
+    Logger::warn(warning, TAG);
+}
+
 static bool parseKmaForecastStream(BoundedHttpReader& response,
-                                   std::array<WeatherClient::ForecastEntry, KMA_FORECAST_BUFFER_COUNT>& forecast) {
+                                   std::array<WeatherClient::ForecastEntry, KMA_FORECAST_BUFFER_COUNT>& forecast,
+                                   const char** failureReason = nullptr) {
     forecast = {};
     size_t forecastCount = 0;
     KmaObjectStream objects;
@@ -398,14 +416,15 @@ static bool parseKmaForecastStream(BoundedHttpReader& response,
     }
     bool hasTemperature = false;
     for (const auto& entry : forecast) hasTemperature |= entry.hasTemperature;
-    return response.complete() && objects.complete() && responseOk && hasTemperature;
+    return finishKmaParse(response, objects, responseOk, hasTemperature, failureReason);
 }
 
 static bool parseKmaCurrentStream(BoundedHttpReader& response,
                                   float& currentTemperature,
                                   float& currentRain,
                                   float& currentHumidity,
-                                  int& currentPty) {
+                                  int& currentPty,
+                                  const char** failureReason = nullptr) {
     currentTemperature = 0.0F;
     currentRain = 0.0F;
     currentHumidity = -1.0F;
@@ -433,13 +452,14 @@ static bool parseKmaCurrentStream(BoundedHttpReader& response,
             currentPty = parsePrecipitationType(value);
         }
     }
-    return response.complete() && objects.complete() && responseOk && sawTemperature;
+    return finishKmaParse(response, objects, responseOk, sawTemperature, failureReason);
 }
 
 static bool parseKmaDailyHighStream(BoundedHttpReader& response,
                                     const String& todayDate,
                                     float& todayHighTemperature,
-                                    String& highDate) {
+                                    String& highDate,
+                                    const char** failureReason = nullptr) {
     KmaObjectStream objects;
     bool responseOk = false;
     bool foundTmx = false;
@@ -459,7 +479,7 @@ static bool parseKmaDailyHighStream(BoundedHttpReader& response,
             foundTmx = true;
         }
     }
-    if (!response.complete() || !objects.complete() || !responseOk || !foundTmx) return false;
+    if (!finishKmaParse(response, objects, responseOk, foundTmx, failureReason)) return false;
     todayHighTemperature = temperature;
     highDate = todayDate;
     return true;
@@ -495,13 +515,11 @@ static bool fetchKmaDailyHighTemperature(const IPAddress& address,
     client.print(F("\r\nUser-Agent: SmallTVUltraKoreanCustomFirmware/1.0\r\nAccept-Encoding: identity\r\nConnection: close\r\n\r\n"));
 
     BoundedHttpReader response(client, serviceWatchdog);
-    const bool parsed = response.begin() && parseKmaDailyHighStream(response, todayDate, todayHighTemperature, highDate);
+    const char* failureReason = nullptr;
+    const bool parsed = response.begin() &&
+        parseKmaDailyHighStream(response, todayDate, todayHighTemperature, highDate, &failureReason);
     if (!parsed) {
-        char warning[96];
-        snprintf(warning, sizeof(warning), "KMA TMX HTTP %u, %u bytes, %lums, %s", response.statusCode(),
-                 static_cast<unsigned>(response.bodyBytes()), static_cast<unsigned long>(response.elapsedMs()),
-                 response.complete() ? "invalid/missing TMX" : response.errorName());
-        Logger::warn(warning, TAG);
+        logKmaResponseFailure("TMX", response, failureReason);
     }
     client.stop();
     serviceWatchdog();
@@ -824,15 +842,16 @@ bool WeatherClient::fetchKmaCurrentStep() {
     client.print(F("\r\nUser-Agent: SmallTVUltraKoreanCustomFirmware/1.0\r\nAccept-Encoding: identity\r\nConnection: close\r\n\r\n"));
 
     BoundedHttpReader response(client, serviceWatchdog);
+    const char* failureReason = nullptr;
     const bool currentParsed = response.begin() &&
         parseKmaCurrentStream(response, _pendingCurrentTemperature, _pendingCurrentRain,
-                              _pendingCurrentHumidity, _pendingCurrentPty);
+                              _pendingCurrentHumidity, _pendingCurrentPty, &failureReason);
     client.stop();
     serviceWatchdog();
 
     if (!currentParsed) {
         _snapshot.status = "kma current parse failed";
-        Logger::warn("KMA current stream parse failed", TAG);
+        logKmaResponseFailure("current", response, failureReason);
         return false;
     }
 
@@ -876,13 +895,14 @@ WeatherClient::StepResult WeatherClient::fetchKmaForecastStep() {
     forecastClient.print(F("\r\nUser-Agent: SmallTVUltraKoreanCustomFirmware/1.0\r\nAccept-Encoding: identity\r\nConnection: close\r\n\r\n"));
     BoundedHttpReader response(forecastClient, serviceWatchdog);
     std::array<WeatherClient::ForecastEntry, KMA_FORECAST_BUFFER_COUNT> forecast{};
-    const bool forecastParsed = response.begin() && parseKmaForecastStream(response, forecast);
+    const char* failureReason = nullptr;
+    const bool forecastParsed = response.begin() && parseKmaForecastStream(response, forecast, &failureReason);
     forecastClient.stop();
     serviceWatchdog();
 
     if (!forecastParsed) {
         _snapshot.status = "kma forecast response invalid or timed out";
-        Logger::warn("KMA forecast stream parse failed", TAG);
+        logKmaResponseFailure("forecast", response, failureReason);
         ++_forecastAttempt;
         if (_forecastAttempt < 2) {
             _snapshot.status = "kma forecast retry queued";
