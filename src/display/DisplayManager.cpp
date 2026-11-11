@@ -732,7 +732,8 @@ static void lcdDrawCachedLine(Arduino_GFX* target, String& cache, int16_t yPos, 
 
 static auto lcdString(const std::string& value) -> String { return String(value.c_str()); }
 
-static auto lcdBuildClockDashboardScene(time_t now, bool validTime, bool showClock, bool showWeather)
+// Bound the lifetime of input temporaries when weather reception pumps the display.
+[[gnu::noinline]] static auto lcdBuildClockDashboardScene(time_t now, bool validTime, bool showClock, bool showWeather)
     -> ClockDashboard::Scene {
     ClockDashboard::Input input;
     input.showClock = showClock;
@@ -780,47 +781,10 @@ static auto lcdBuildClockDashboardScene(time_t now, bool validTime, bool showClo
     return ClockDashboard::buildScene(input);
 }
 
-static void lcdDrawClockInner() {
-    const time_t now = lcdCurrentTimeNow();
-    const bool validTime = now > CLOCK_REASONABLE_EPOCH;
-    const bool showClock = configManager.isClockEnabled();
-    const bool showWeather = configManager.isWeatherEnabled();
-    const bool showSeconds = showClock;
-    const bool use24Hour = configManager.isClockUse24Hour();
-    const uint8_t layoutKey = static_cast<uint8_t>((showClock ? 1U : 0U) | (showWeather ? 2U : 0U) |
-                                                   (validTime ? 4U : 0U) | (showSeconds ? 8U : 0U) |
-                                                   (use24Hour ? 16U : 0U));
-    const time_t drawTick = showSeconds ? now : (now / 60);
-    const time_t minuteTick = now / 60;
-
-    if (g_lastClockDrawnSecond == drawTick && g_clockLastHadValidTime == validTime && g_clockLastLayoutKey == layoutKey) {
-        return;
-    }
-
-    if (showSeconds && validTime && g_clockLastHadValidTime == validTime && g_clockLastLayoutKey == layoutKey &&
-        g_lastClockStaticMinute == minuteTick) {
-        tm* timeInfo = std::localtime(&now);
-        char secondsDigits[3] = "";
-        if (timeInfo != nullptr) {
-            snprintf(secondsDigits, sizeof(secondsDigits), "%02d", timeInfo->tm_sec);
-        }
-        g_lastClockDrawnSecond = drawTick;
-        lcdDrawClockSecondsCanvas(secondsDigits);
-        return;
-    }
-
-    g_lastClockDrawnSecond = drawTick;
-    g_clockLastHadValidTime = validTime;
-    const bool forceStaticRedraw = g_clockLastLayoutKey != layoutKey;
-    if (forceStaticRedraw) {
-        lcdDrawDashboardChrome(&g_lcd, showWeather);
-        lcdResetClockLayoutCache();
-        g_clockLastLayoutKey = layoutKey;
-    }
-    const bool forceWeatherRedraw = forceStaticRedraw || g_weatherNeedsRedraw;
-
+// Keep drawing temporaries separate from scene construction and the fast seconds path.
+[[gnu::noinline]] static void lcdDrawClockScene(const ClockDashboard::Scene& scene, time_t now,
+                                               bool showClock, bool validTime, bool forceWeatherRedraw) {
     Arduino_GFX* clockTarget = &g_lcd;
-    const ClockDashboard::Scene scene = lcdBuildClockDashboardScene(now, validTime, showClock, showWeather);
     lcdEnsureClockSecondsCanvas();
 
     lcdDrawCachedLine(clockTarget, g_waitLine1Cache, ClockDashboard::WAIT_LINE_1_Y, ClockDashboard::WAIT_LINE_HEIGHT,
@@ -1047,7 +1011,50 @@ static void lcdDrawClockInner() {
     lcdDrawClockDashboardIcons(&g_lcd, scene, forceWeatherRedraw, true);
     lcdFlushClockCanvases();
     g_weatherNeedsRedraw = false;
-    g_lastClockStaticMinute = minuteTick;
+    g_lastClockStaticMinute = now / 60;
+}
+
+static void lcdDrawClockInner() {
+    const time_t now = lcdCurrentTimeNow();
+    const bool validTime = now > CLOCK_REASONABLE_EPOCH;
+    const bool showClock = configManager.isClockEnabled();
+    const bool showWeather = configManager.isWeatherEnabled();
+    const bool showSeconds = showClock;
+    const bool use24Hour = configManager.isClockUse24Hour();
+    const uint8_t layoutKey = static_cast<uint8_t>((showClock ? 1U : 0U) | (showWeather ? 2U : 0U) |
+                                                   (validTime ? 4U : 0U) | (showSeconds ? 8U : 0U) |
+                                                   (use24Hour ? 16U : 0U));
+    const time_t drawTick = showSeconds ? now : (now / 60);
+    const time_t minuteTick = now / 60;
+
+    if (g_lastClockDrawnSecond == drawTick && g_clockLastHadValidTime == validTime && g_clockLastLayoutKey == layoutKey) {
+        return;
+    }
+
+    if (showSeconds && validTime && g_clockLastHadValidTime == validTime && g_clockLastLayoutKey == layoutKey &&
+        g_lastClockStaticMinute == minuteTick) {
+        tm* timeInfo = std::localtime(&now);
+        char secondsDigits[3] = "";
+        if (timeInfo != nullptr) {
+            snprintf(secondsDigits, sizeof(secondsDigits), "%02d", timeInfo->tm_sec);
+        }
+        g_lastClockDrawnSecond = drawTick;
+        lcdDrawClockSecondsCanvas(secondsDigits);
+        return;
+    }
+
+    g_lastClockDrawnSecond = drawTick;
+    g_clockLastHadValidTime = validTime;
+    const bool forceStaticRedraw = g_clockLastLayoutKey != layoutKey;
+    if (forceStaticRedraw) {
+        lcdDrawDashboardChrome(&g_lcd, showWeather);
+        lcdResetClockLayoutCache();
+        g_clockLastLayoutKey = layoutKey;
+    }
+    const bool forceWeatherRedraw = forceStaticRedraw || g_weatherNeedsRedraw;
+
+    const ClockDashboard::Scene scene = lcdBuildClockDashboardScene(now, validTime, showClock, showWeather);
+    lcdDrawClockScene(scene, now, showClock, validTime, forceWeatherRedraw);
 }
 
 static void lcdResetTextRenderer(Arduino_GFX* target) {
