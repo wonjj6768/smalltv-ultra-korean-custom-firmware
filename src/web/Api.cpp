@@ -40,6 +40,7 @@
 #include "runtime/SystemHealth.h"
 #include "runtime/Timing.h"
 #include "weather/KmaKeyValidation.h"
+#include "web/BufferedJsonWriter.h"
 
 extern ConfigManager configManager;
 extern WiFiManager* wifiManager;
@@ -57,48 +58,24 @@ static constexpr uint16_t KMA_VALIDATE_PORT = 80;
 static constexpr int KMA_VALIDATE_SEOUL_X = 60;
 static constexpr int KMA_VALIDATE_SEOUL_Y = 127;
 
-static void sendJsonContent(Webserver* webserver, const char* content) { webserver->raw().sendContent(content); }
+using WeatherJsonWriter = BufferedJsonWriter<ESP8266WebServer>;
 
-static void sendJsonEscapedString(Webserver* webserver, const String& value) {
-    sendJsonContent(webserver, "\"");
-    char buffer[2] = {};
-    for (size_t i = 0; i < value.length(); ++i) {
-        const char c = value.charAt(i);
-        switch (c) {
-            case '\"':
-                sendJsonContent(webserver, "\\\"");
-                break;
-            case '\\':
-                sendJsonContent(webserver, "\\\\");
-                break;
-            case '\n':
-                sendJsonContent(webserver, "\\n");
-                break;
-            case '\r':
-                sendJsonContent(webserver, "\\r");
-                break;
-            case '\t':
-                sendJsonContent(webserver, "\\t");
-                break;
-            default:
-                buffer[0] = c;
-                webserver->raw().sendContent(buffer, 1);
-                break;
-        }
-    }
-    sendJsonContent(webserver, "\"");
+static void sendJsonContent(WeatherJsonWriter& output, const char* content) { output.append(content); }
+
+static void sendJsonEscapedString(WeatherJsonWriter& output, const String& value) {
+    output.quoted(value.c_str(), value.length());
 }
 
-static void sendJsonFloat(Webserver* webserver, float value, uint8_t decimals = 1) {
+static void sendJsonFloat(WeatherJsonWriter& output, float value, uint8_t decimals = 1) {
     char buffer[24] = {};
     dtostrf(value, 0, decimals, buffer);
-    sendJsonContent(webserver, buffer);
+    sendJsonContent(output, buffer);
 }
 
-static void sendJsonInt(Webserver* webserver, long value) {
+static void sendJsonInt(WeatherJsonWriter& output, long value) {
     char buffer[24] = {};
     snprintf(buffer, sizeof(buffer), "%ld", value);
-    sendJsonContent(webserver, buffer);
+    sendJsonContent(output, buffer);
 }
 
 static auto hourSerialFromTm(const tm& timeInfo) -> long {
@@ -1422,66 +1399,68 @@ void handleWeatherStatusGet(Webserver* webserver) {
         return;
     }
 
+    WeatherJsonWriter output(webserver->raw());
     if (weatherClient == nullptr) {
-        sendJsonContent(webserver, "{\"status\":\"error\",\"message\":\"weather client not initialized\"}");
+        sendJsonContent(output, "{\"status\":\"error\",\"message\":\"weather client not initialized\"}");
+        output.flush();
         webserver->raw().chunkedResponseFinalize();
         return;
     }
 
     const auto& weather = weatherClient->getSnapshot();
-    sendJsonContent(webserver, "{\"status\":");
-    sendJsonEscapedString(webserver, weather.status);
-    sendJsonContent(webserver, ",\"source\":");
-    sendJsonEscapedString(webserver, weather.source);
-    sendJsonContent(webserver, ",\"hasData\":");
-    sendJsonContent(webserver, weather.hasData ? "true" : "false");
-    sendJsonContent(webserver, ",\"stale\":");
-    sendJsonContent(webserver, weather.stale ? "true" : "false");
-    sendJsonContent(webserver, ",\"fetching\":");
-    sendJsonContent(webserver, weather.fetching ? "true" : "false");
-    sendJsonContent(webserver, ",\"currentTime\":");
-    sendJsonInt(webserver, static_cast<long>(weather.currentTime));
-    sendJsonContent(webserver, ",\"lastUpdated\":");
-    sendJsonInt(webserver, static_cast<long>(weather.lastUpdated));
-    sendJsonContent(webserver, ",\"timezone\":");
-    sendJsonEscapedString(webserver, weather.timezone);
-    sendJsonContent(webserver, ",\"utcOffsetSeconds\":");
-    sendJsonInt(webserver, weather.utcOffsetSeconds);
-    sendJsonContent(webserver, ",\"currentTemperature\":");
-    sendJsonFloat(webserver, weather.currentTemperature);
-    sendJsonContent(webserver, ",\"currentRain\":");
-    sendJsonFloat(webserver, weather.currentRain);
-    sendJsonContent(webserver, ",\"currentPrecipitation\":");
-    sendJsonFloat(webserver, weather.currentPrecipitation);
-    sendJsonContent(webserver, ",\"currentPrecipitationProbability\":");
-    sendJsonFloat(webserver, weather.currentPrecipitationProbability);
-    sendJsonContent(webserver, ",\"currentHumidity\":");
-    sendJsonFloat(webserver, weather.currentHumidity);
-    sendJsonContent(webserver, ",\"currentCloudCover\":");
-    sendJsonFloat(webserver, weather.currentCloudCover);
-    sendJsonContent(webserver, ",\"currentVisibility\":");
-    sendJsonFloat(webserver, weather.currentVisibility);
-    sendJsonContent(webserver, ",\"currentWeatherCode\":");
-    sendJsonInt(webserver, weather.currentWeatherCode);
-    sendJsonContent(webserver, ",\"isRaining\":");
-    sendJsonContent(webserver, weather.isRaining ? "true" : "false");
-    sendJsonContent(webserver, ",\"hasAirQuality\":");
-    sendJsonContent(webserver, weather.hasAirQuality ? "true" : "false");
-    sendJsonContent(webserver, ",\"currentPm25\":");
-    sendJsonFloat(webserver, weather.currentPm25);
-    sendJsonContent(webserver, ",\"currentOzone\":");
-    sendJsonFloat(webserver, weather.currentOzone);
-    sendJsonContent(webserver, ",\"currentPm25Aqi\":");
-    sendJsonFloat(webserver, weather.currentPm25Aqi);
-    sendJsonContent(webserver, ",\"currentOzoneAqi\":");
-    sendJsonFloat(webserver, weather.currentOzoneAqi);
-    sendJsonContent(webserver, ",\"hasTodayHighTemperature\":");
-    sendJsonContent(webserver, weather.hasTodayHighTemperature ? "true" : "false");
-    sendJsonContent(webserver, ",\"todayHighTemperature\":");
-    sendJsonFloat(webserver, weather.todayHighTemperature);
-    sendJsonContent(webserver, ",\"todayHighDate\":");
-    sendJsonEscapedString(webserver, weather.todayHighDate);
-    sendJsonContent(webserver, ",\"forecast\":[");
+    sendJsonContent(output, "{\"status\":");
+    sendJsonEscapedString(output, weather.status);
+    sendJsonContent(output, ",\"source\":");
+    sendJsonEscapedString(output, weather.source);
+    sendJsonContent(output, ",\"hasData\":");
+    sendJsonContent(output, weather.hasData ? "true" : "false");
+    sendJsonContent(output, ",\"stale\":");
+    sendJsonContent(output, weather.stale ? "true" : "false");
+    sendJsonContent(output, ",\"fetching\":");
+    sendJsonContent(output, weather.fetching ? "true" : "false");
+    sendJsonContent(output, ",\"currentTime\":");
+    sendJsonInt(output, static_cast<long>(weather.currentTime));
+    sendJsonContent(output, ",\"lastUpdated\":");
+    sendJsonInt(output, static_cast<long>(weather.lastUpdated));
+    sendJsonContent(output, ",\"timezone\":");
+    sendJsonEscapedString(output, weather.timezone);
+    sendJsonContent(output, ",\"utcOffsetSeconds\":");
+    sendJsonInt(output, weather.utcOffsetSeconds);
+    sendJsonContent(output, ",\"currentTemperature\":");
+    sendJsonFloat(output, weather.currentTemperature);
+    sendJsonContent(output, ",\"currentRain\":");
+    sendJsonFloat(output, weather.currentRain);
+    sendJsonContent(output, ",\"currentPrecipitation\":");
+    sendJsonFloat(output, weather.currentPrecipitation);
+    sendJsonContent(output, ",\"currentPrecipitationProbability\":");
+    sendJsonFloat(output, weather.currentPrecipitationProbability);
+    sendJsonContent(output, ",\"currentHumidity\":");
+    sendJsonFloat(output, weather.currentHumidity);
+    sendJsonContent(output, ",\"currentCloudCover\":");
+    sendJsonFloat(output, weather.currentCloudCover);
+    sendJsonContent(output, ",\"currentVisibility\":");
+    sendJsonFloat(output, weather.currentVisibility);
+    sendJsonContent(output, ",\"currentWeatherCode\":");
+    sendJsonInt(output, weather.currentWeatherCode);
+    sendJsonContent(output, ",\"isRaining\":");
+    sendJsonContent(output, weather.isRaining ? "true" : "false");
+    sendJsonContent(output, ",\"hasAirQuality\":");
+    sendJsonContent(output, weather.hasAirQuality ? "true" : "false");
+    sendJsonContent(output, ",\"currentPm25\":");
+    sendJsonFloat(output, weather.currentPm25);
+    sendJsonContent(output, ",\"currentOzone\":");
+    sendJsonFloat(output, weather.currentOzone);
+    sendJsonContent(output, ",\"currentPm25Aqi\":");
+    sendJsonFloat(output, weather.currentPm25Aqi);
+    sendJsonContent(output, ",\"currentOzoneAqi\":");
+    sendJsonFloat(output, weather.currentOzoneAqi);
+    sendJsonContent(output, ",\"hasTodayHighTemperature\":");
+    sendJsonContent(output, weather.hasTodayHighTemperature ? "true" : "false");
+    sendJsonContent(output, ",\"todayHighTemperature\":");
+    sendJsonFloat(output, weather.todayHighTemperature);
+    sendJsonContent(output, ",\"todayHighDate\":");
+    sendJsonEscapedString(output, weather.todayHighDate);
+    sendJsonContent(output, ",\"forecast\":[");
 
     const long forecastCurrentHour = currentLocalHourSerial();
     size_t sentForecastCount = 0;
@@ -1494,28 +1473,29 @@ void handleWeatherStatusGet(Webserver* webserver) {
             continue;
         }
         if (!first) {
-            sendJsonContent(webserver, ",");
+            sendJsonContent(output, ",");
         }
         first = false;
-        sendJsonContent(webserver, "{\"time\":");
-        sendJsonInt(webserver, static_cast<long>(entry.timestamp));
-        sendJsonContent(webserver, ",\"temperature\":");
-        sendJsonFloat(webserver, entry.temperature);
-        sendJsonContent(webserver, ",\"rain\":");
-        sendJsonFloat(webserver, entry.rain);
-        sendJsonContent(webserver, ",\"precipitation\":");
-        sendJsonFloat(webserver, entry.precipitation);
-        sendJsonContent(webserver, ",\"precipitationProbability\":");
-        sendJsonFloat(webserver, entry.precipitationProbability);
-        sendJsonContent(webserver, ",\"humidity\":");
-        sendJsonFloat(webserver, entry.humidity);
-        sendJsonContent(webserver, ",\"weatherCode\":");
-        sendJsonInt(webserver, entry.weatherCode);
-        sendJsonContent(webserver, "}");
+        sendJsonContent(output, "{\"time\":");
+        sendJsonInt(output, static_cast<long>(entry.timestamp));
+        sendJsonContent(output, ",\"temperature\":");
+        sendJsonFloat(output, entry.temperature);
+        sendJsonContent(output, ",\"rain\":");
+        sendJsonFloat(output, entry.rain);
+        sendJsonContent(output, ",\"precipitation\":");
+        sendJsonFloat(output, entry.precipitation);
+        sendJsonContent(output, ",\"precipitationProbability\":");
+        sendJsonFloat(output, entry.precipitationProbability);
+        sendJsonContent(output, ",\"humidity\":");
+        sendJsonFloat(output, entry.humidity);
+        sendJsonContent(output, ",\"weatherCode\":");
+        sendJsonInt(output, entry.weatherCode);
+        sendJsonContent(output, "}");
         ++sentForecastCount;
     }
 
-    sendJsonContent(webserver, "]}");
+    sendJsonContent(output, "]}");
+    output.flush();
     webserver->raw().chunkedResponseFinalize();
 }
 

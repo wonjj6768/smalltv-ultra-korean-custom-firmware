@@ -78,7 +78,7 @@ def main():
         subprocess.run([sys.executable, f'tests/{script}.test.py'], cwd=ROOT, check=True, stderr=subprocess.STDOUT)
     json_headers = ROOT / '.pio/libdeps/esp12e/ArduinoJson/src'
     if json_headers.is_dir():
-        for name in ('ConfigTests', 'KmaValidationTests'):
+        for name in ('ConfigTests', 'KmaValidationTests', 'JsonWriterTests'):
             executable = BUILD / (name + ('.exe' if os.name == 'nt' else ''))
             subprocess.run([compiler, '-std=c++17', '-O2', '-Wall', '-Wextra', '-Werror',
                             '-D_CRT_SECURE_NO_WARNINGS', '-DARDUINOJSON_ENABLE_ARDUINO_STRING=1',
