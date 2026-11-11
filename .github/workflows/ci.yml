@@ -50,6 +50,9 @@ jobs:
       - name: Run deterministic firmware regression tests
         run: python tools/run-tests.py
 
+      - name: Test bundled Alpine display settings DOM
+        run: python tools/run-web-ui-tests.py
+
       - name: Build filesystem for SmallTV-Ultra
         run: |
           pio run --target buildfs

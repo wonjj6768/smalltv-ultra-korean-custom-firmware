@@ -19,7 +19,9 @@ const damaged = Buffer.from(firmware); damaged[5000] ^= 1; fs.writeFileSync(path
 const littlefs = Buffer.alloc(8192, 255); littlefs.write('littlefs', 8);
 littlefs.writeUInt32LE(0x20000, 20); littlefs.writeUInt32LE(4096, 24); littlefs.writeUInt32LE(2, 28);
 fs.writeFileSync(path.join(work, 'littlefs.bin'), littlefs); fs.writeFileSync(path.join(work, 'littlefs.bin.gz'), zlib.gzipSync(littlefs));
-let state = { mode: 'success', boot: 1, pending: false, uploads: 0, cancels: 0, filesystemReady: true, personal: true };
+const displayState = () => ({ rotation: 0, rotationReads: 0, brightnessReads: 0, brightnessWrites: [],
+  brightness: { brightness: 60, night_enabled: true, night_brightness: 20, night_start_hour: 22, night_end_hour: 7 } });
+let state = { mode: 'success', boot: 1, pending: false, uploads: 0, cancels: 0, filesystemReady: true, personal: true, ...displayState() };
 let commitTimer = null, rebootTimer = null;
 const json = (res, value, code = 200) => { res.writeHead(code, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' }); res.end(JSON.stringify(value)); };
 const read = async req => { const parts = []; let length = 0; for await (const part of req) { length += part.length; if (length > 4 * 1024 * 1024) throw new Error('Too large'); parts.push(part); } return Buffer.concat(parts); };
@@ -33,7 +35,7 @@ const server = http.createServer(async (req, res) => {
     if (route === '/__test/state') {
       if (req.method === 'POST') {
         const update = JSON.parse(await read(req)); clearTimeout(commitTimer); clearTimeout(rebootTimer);
-        state = { mode: 'success', boot: state.boot + 1, pending: false, uploads: 0, cancels: 0, filesystemReady: true, personal: true, ...update };
+        state = { mode: 'success', boot: state.boot + 1, pending: false, uploads: 0, cancels: 0, filesystemReady: true, personal: true, ...displayState(), ...update };
       }
       json(res, state); return;
     }
@@ -45,6 +47,26 @@ const server = http.createServer(async (req, res) => {
     if (route === '/api/v1/system/health') { json(res, { boot_id: state.boot, filesystem_ready: state.filesystemReady }); return; }
     if (route === '/api/v1/system/version') { json(res, { version: 'v2026.11.11-dev', profile: state.personal ? 'personal-wifi' : 'standard' }); return; }
     if (route === '/api/v1/system/update-available') { json(res, { status: 'ok' }); return; }
+    if (route === '/api/v1/display/rotation') {
+      if (req.method === 'POST') state.rotation = JSON.parse(await read(req)).rotation;
+      else ++state.rotationReads;
+      json(res, { status: 'ok', rotation: state.rotation }); return;
+    }
+    if (route === '/api/v1/display/brightness') {
+      if (req.method === 'POST') {
+        const update = JSON.parse(await read(req));
+        state.brightnessWrites.push(update);
+        if (state.mode === 'brightness-save-error') { json(res, { status: 'error' }, 500); return; }
+        state.brightness = { ...state.brightness, ...update };
+        json(res, { status: 'ok', ...state.brightness }); return;
+      }
+      ++state.brightnessReads;
+      if (state.mode === 'brightness-load-error') { json(res, { status: 'error' }, 503); return; }
+      const value = { ...state.brightness };
+      if (state.mode === 'brightness-slow') setTimeout(() => json(res, value), 1500);
+      else json(res, value);
+      return;
+    }
     if (route === '/api/v1/ota/cancel') {
       ++state.cancels; clearTimeout(commitTimer);
       json(res, { status: state.pending ? 'error' : 'ok', rebootPending: state.pending, message: state.pending ? 'Reboot pending' : 'No update is queued' }, state.pending ? 409 : 200); return;

@@ -37,7 +37,7 @@
             <select
               id="screen-rotation"
               x-model.number="rotation"
-              x-bind:disabled="loading"
+              x-bind:disabled="loading || !rotationReady"
             >
               <option value="0">Portrait (mode 0)</option>
               <option value="1">Landscape right (mode 1)</option>
@@ -55,7 +55,7 @@
                 type="button"
                 class="primary"
                 @click="saveRotation()"
-                x-bind:disabled="loading"
+                x-bind:disabled="loading || !rotationReady"
               >
                 Save Rotation
               </button>
@@ -63,6 +63,7 @@
                 Refresh
               </button>
             </div>
+            <p x-text="rotationStatus"></p>
           </article>
 
           <article class="setting-card">
@@ -82,7 +83,7 @@
               max="100"
               step="1"
               x-model.number="brightness"
-              x-bind:disabled="loading"
+              x-bind:disabled="loading || !brightnessReady"
               @change="saveBrightness()"
             />
             <small>Minimum brightness is limited to 5% so the screen stays visible.</small>
@@ -95,7 +96,7 @@
               <input
                 type="checkbox"
                 x-model="nightBrightnessEnabled"
-                x-bind:disabled="loading"
+                x-bind:disabled="loading || !brightnessReady"
               />
             </label>
 
@@ -103,23 +104,69 @@
               <div class="metric-card">
                 <span>Start</span>
                 <select
+                  id="display-night-start"
+                  aria-label="Start"
                   x-model.number="nightStartHour"
-                  x-bind:disabled="loading || !nightBrightnessEnabled"
+                  x-bind:disabled="loading || !brightnessReady || !nightBrightnessEnabled"
                 >
-                  <template x-for="option in hourOptions()" x-bind:key="option.value">
-                    <option x-bind:value="option.value" x-text="option.label"></option>
-                  </template>
+                  <option value="0">00:00</option>
+                  <option value="1">01:00</option>
+                  <option value="2">02:00</option>
+                  <option value="3">03:00</option>
+                  <option value="4">04:00</option>
+                  <option value="5">05:00</option>
+                  <option value="6">06:00</option>
+                  <option value="7">07:00</option>
+                  <option value="8">08:00</option>
+                  <option value="9">09:00</option>
+                  <option value="10">10:00</option>
+                  <option value="11">11:00</option>
+                  <option value="12">12:00</option>
+                  <option value="13">13:00</option>
+                  <option value="14">14:00</option>
+                  <option value="15">15:00</option>
+                  <option value="16">16:00</option>
+                  <option value="17">17:00</option>
+                  <option value="18">18:00</option>
+                  <option value="19">19:00</option>
+                  <option value="20">20:00</option>
+                  <option value="21">21:00</option>
+                  <option value="22">22:00</option>
+                  <option value="23">23:00</option>
                 </select>
               </div>
               <div class="metric-card">
                 <span>End</span>
                 <select
+                  id="display-night-end"
+                  aria-label="End"
                   x-model.number="nightEndHour"
-                  x-bind:disabled="loading || !nightBrightnessEnabled"
+                  x-bind:disabled="loading || !brightnessReady || !nightBrightnessEnabled"
                 >
-                  <template x-for="option in hourOptions()" x-bind:key="option.value">
-                    <option x-bind:value="option.value" x-text="option.label"></option>
-                  </template>
+                  <option value="0">00:00</option>
+                  <option value="1">01:00</option>
+                  <option value="2">02:00</option>
+                  <option value="3">03:00</option>
+                  <option value="4">04:00</option>
+                  <option value="5">05:00</option>
+                  <option value="6">06:00</option>
+                  <option value="7">07:00</option>
+                  <option value="8">08:00</option>
+                  <option value="9">09:00</option>
+                  <option value="10">10:00</option>
+                  <option value="11">11:00</option>
+                  <option value="12">12:00</option>
+                  <option value="13">13:00</option>
+                  <option value="14">14:00</option>
+                  <option value="15">15:00</option>
+                  <option value="16">16:00</option>
+                  <option value="17">17:00</option>
+                  <option value="18">18:00</option>
+                  <option value="19">19:00</option>
+                  <option value="20">20:00</option>
+                  <option value="21">21:00</option>
+                  <option value="22">22:00</option>
+                  <option value="23">23:00</option>
                 </select>
               </div>
             </div>
@@ -135,7 +182,7 @@
               max="100"
               step="1"
               x-model.number="nightBrightness"
-              x-bind:disabled="loading || !nightBrightnessEnabled"
+              x-bind:disabled="loading || !brightnessReady || !nightBrightnessEnabled"
             />
 
             <div class="action-row spaced">
@@ -143,7 +190,7 @@
                 type="button"
                 class="primary"
                 @click="saveBrightness()"
-                x-bind:disabled="loading"
+                x-bind:disabled="loading || !brightnessReady"
               >
                 Save Brightness
               </button>
@@ -152,7 +199,7 @@
               </button>
             </div>
 
-            <p x-text="statusMsg"></p>
+            <p x-text="brightnessStatus"></p>
           </article>
         </div>
       </section>

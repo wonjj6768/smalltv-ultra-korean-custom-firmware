@@ -41,6 +41,7 @@ try {
     if ($Task -in @('All','Personal','Firmware')) { Invoke-Check 'firmware-build' @('-m','platformio','run','-e','esp12e','-j','2') }
     if ($Task -eq 'Personal') { Invoke-Check 'personal-firmware-build' @('-m','platformio','run','-e','esp12e-personal','-j','2') }
     if ($Task -in @('All','Personal','Test')) { Invoke-Check 'host-tests' @('tools/run-tests.py') }
+    if ($Task -in @('All','Personal','Test')) { Invoke-Check 'web-ui-tests' @('tools/run-web-ui-tests.py') }
     if ($Task -in @('All','Personal')) { Invoke-Check 'display-regressions' @('tools/run-tests.py','--display-only') }
     if ($Task -in @('All','Personal','Filesystem')) { Invoke-Check 'filesystem-build' @('-m','platformio','run','-e','esp12e','--target','buildfs') }
     if ($Task -in @('All','Personal','Bridge')) { Invoke-Check 'bridge-build' @('-m','platformio','run','-d','tools/bridge-firmware','-j','2') }
