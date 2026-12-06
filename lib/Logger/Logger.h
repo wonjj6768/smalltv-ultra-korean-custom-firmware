@@ -40,6 +40,7 @@ class Logger {
     static size_t getLogCount();
     static const char* getLogEntry(size_t index);
     static void clearLogs();
+    static void expireLogs();
 
    private:
     static void printTime();
@@ -50,6 +51,7 @@ class Logger {
     static char* _logBuffer;
     static size_t _head;
     static size_t _count;
+    static uint32_t _writtenAt[LOG_BUFFER_MAX_ENTRIES];
 };
 
 #endif  // LOGGER_H

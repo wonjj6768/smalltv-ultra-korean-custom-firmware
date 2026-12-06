@@ -65,7 +65,7 @@ def main():
         display_test(compiler, 65 if args.display_soak else 0)
         return
     gfx_test(compiler)
-    for name in ('WeatherTests', 'NtpTests', 'RuntimeTests', 'WifiTests', 'OtaTests', 'JournalTests'):
+    for name in ('WeatherTests', 'LoggerTests', 'NtpTests', 'RuntimeTests', 'WifiTests', 'OtaTests', 'JournalTests'):
         executable = BUILD / (name + ('.exe' if os.name == 'nt' else ''))
         subprocess.run([compiler, '-std=c++17', '-O2', '-Wall', '-Wextra', '-Werror',
                         '-D_CRT_SECURE_NO_WARNINGS', '-Itests/host/stubs', '-Iinclude',

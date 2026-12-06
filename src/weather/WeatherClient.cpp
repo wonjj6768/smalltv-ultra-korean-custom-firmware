@@ -29,7 +29,7 @@ static constexpr const char* TAG = "WeatherClient";
 static constexpr double LOCAL_PI = 3.14159265358979323846;
 static constexpr unsigned long WEATHER_REFRESH_INTERVAL_MS = 15UL * 60UL * 1000UL;
 static constexpr unsigned long WEATHER_INITIAL_RETRY_MS = 30UL * 1000UL;
-static constexpr unsigned long WEATHER_STALE_RETRY_MS = 5UL * 60UL * 1000UL;
+static constexpr unsigned long WEATHER_STALE_RETRY_MS = 60UL * 1000UL;
 static constexpr unsigned long WEATHER_TIME_SYNC_RETRY_MS = 5UL * 1000UL;
 static constexpr unsigned long KMA_STABLE_REFRESH_MINUTE = 50UL;
 static constexpr size_t WEATHER_DISPLAY_FORECAST_COUNT = 4;
@@ -512,7 +512,7 @@ static bool fetchKmaDailyHighTemperature(const IPAddress& address,
     client.print(path);
     client.print(F(" HTTP/1.0\r\nHost: "));
     client.print(KMA_API_HOST);
-    client.print(F("\r\nUser-Agent: SmallTVUltraKoreanCustomFirmware/1.0\r\nAccept-Encoding: identity\r\nConnection: close\r\n\r\n"));
+    client.print(F("\r\nAccept-Encoding: identity\r\nConnection: close\r\n\r\n"));
 
     BoundedHttpReader response(client, serviceWatchdog);
     const char* failureReason = nullptr;
@@ -839,7 +839,7 @@ bool WeatherClient::fetchKmaCurrentStep() {
     client.print(path);
     client.print(F(" HTTP/1.0\r\nHost: "));
     client.print(KMA_API_HOST);
-    client.print(F("\r\nUser-Agent: SmallTVUltraKoreanCustomFirmware/1.0\r\nAccept-Encoding: identity\r\nConnection: close\r\n\r\n"));
+    client.print(F("\r\nAccept-Encoding: identity\r\nConnection: close\r\n\r\n"));
 
     BoundedHttpReader response(client, serviceWatchdog);
     const char* failureReason = nullptr;
@@ -850,7 +850,7 @@ bool WeatherClient::fetchKmaCurrentStep() {
     serviceWatchdog();
 
     if (!currentParsed) {
-        _snapshot.status = "kma current parse failed";
+        _snapshot.status = String("kma current: ") + (failureReason != nullptr ? failureReason : response.errorName());
         logKmaResponseFailure("current", response, failureReason);
         return false;
     }
@@ -892,7 +892,7 @@ WeatherClient::StepResult WeatherClient::fetchKmaForecastStep() {
     forecastClient.print(path);
     forecastClient.print(F(" HTTP/1.0\r\nHost: "));
     forecastClient.print(KMA_API_HOST);
-    forecastClient.print(F("\r\nUser-Agent: SmallTVUltraKoreanCustomFirmware/1.0\r\nAccept-Encoding: identity\r\nConnection: close\r\n\r\n"));
+    forecastClient.print(F("\r\nAccept-Encoding: identity\r\nConnection: close\r\n\r\n"));
     BoundedHttpReader response(forecastClient, serviceWatchdog);
     std::array<WeatherClient::ForecastEntry, KMA_FORECAST_BUFFER_COUNT> forecast{};
     const char* failureReason = nullptr;
@@ -1008,13 +1008,16 @@ void WeatherClient::finishKmaRefresh(bool ok) {
     _snapshot.fetching = false;
     _refreshPhase = RefreshPhase::Idle;
     if (ok) {
+        if (_failures > 0) Logger::warn("Weather recovered automatically", TAG);
         _failures = 0;
         ++_successfulRefreshes;
     } else {
         _failures = std::min<uint8_t>(5, _failures + 1);
         ++_failedRefreshes;
+        // Refresh DNS after failed transactions; do not pin an unresponsive backend for 6h.
+        _kmaAddressResolvedMs = 0;
     }
-    const unsigned long retryDelayMs = std::min<unsigned long>(15UL * 60000UL,
+    const unsigned long retryDelayMs = std::min<unsigned long>(5UL * 60000UL,
         (_snapshot.hasData ? WEATHER_STALE_RETRY_MS : WEATHER_INITIAL_RETRY_MS) << (_failures > 0 ? _failures - 1 : 0));
     _nextRefreshMs = millis() + (ok ? nextKmaStableRefreshDelayMs() : retryDelayMs);
     if (_refreshRequested) {

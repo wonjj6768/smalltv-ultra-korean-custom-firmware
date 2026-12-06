@@ -222,6 +222,7 @@ void setup() {
 }
 
 void loop() {
+    Logger::expireLogs();
     SystemHealth::loop();
     serviceOtaUpdate();
     pumpDisplayDue();

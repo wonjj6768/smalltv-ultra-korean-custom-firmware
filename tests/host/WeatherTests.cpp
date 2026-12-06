@@ -217,12 +217,18 @@ static void httpTests() {
 
     // Valid KMA responses can take over 1.5s to start (also observed on LAN).
     MemoryClient slowStart(http("{}"));
-    slowStart.responseAvailableMs = g_simMs + 2000;
+    slowStart.responseAvailableMs = g_simMs + 6000;
     BoundedHttpReader delayed(slowStart, serviceWatchdog);
     CHECK(delayed.begin());
     while (delayed.read() >= 0) {}
     CHECK(delayed.complete());
-    CHECK(delayed.error() == BoundedHttpReader::Error::None && delayed.bodyBytes() == 2 && delayed.elapsedMs() >= 2000);
+    CHECK(delayed.error() == BoundedHttpReader::Error::None && delayed.bodyBytes() == 2 && delayed.elapsedMs() >= 6000);
+    MemoryClient silent(""); silent.keepOpen = true;
+    BoundedHttpReader silentResponse(silent, serviceWatchdog);
+    CHECK(!silentResponse.begin());
+    CHECK(silentResponse.error() == BoundedHttpReader::Error::IdleTimeout);
+    CHECK(silentResponse.elapsedMs() >= BoundedHttpReader::HEADER_TIMEOUT_MS);
+    CHECK(silentResponse.elapsedMs() <= BoundedHttpReader::HEADER_TIMEOUT_MS + 2);
     MemoryClient tooLarge("HTTP/1.0 200 OK\r\n\r\n" + std::string(BoundedHttpReader::MAX_BODY_BYTES + 1, 'x'));
     BoundedHttpReader capped(tooLarge, serviceWatchdog);
     CHECK(capped.begin()); while (capped.read() >= 0) {}
@@ -573,5 +579,36 @@ static void freshnessTests() {
     refresh(wrap);
 }
 
-static void tests() { parserTests(); numericFieldTests(); dailyHighRetryTests(); httpTests(); skyContinuityTests(); freshnessTests(); lifecycleTests(); }
+static void automaticRecoveryTests() {
+    g_simMs = 1000;
+    setUtc(utc(2026, 11, 11, 6));
+    WiFi.online = true; WiFi.dnsOk = true;
+    ESP.heap = 24000; ESP.block = 18000;
+    bool failing = true;
+    WiFiClient::provider = [&](const std::string& request) {
+        CHECK(request.find("User-Agent:") == std::string::npos);
+        return failing ? std::string("HTTP/1.0 503 Unavailable\r\nContent-Length: 0\r\n\r\n") : weatherResponse(request);
+    };
+    WeatherClient weather; weather.begin();
+    const auto dnsBefore = WiFi.dnsRequests;
+    for (unsigned minute = 0; minute < 25; ++minute) {
+        for (unsigned phase = 0; phase < 8; ++phase) weather.loop();
+        delay(60000);
+    }
+    CHECK(weather.failedRefreshes() >= 5);
+    CHECK(WiFi.dnsRequests >= dnsBefore + 5);
+    const auto failures = weather.failedRefreshes();
+    failing = false; // No reboot, configuration reset, or manual refresh.
+    for (unsigned minute = 0; minute < 6; ++minute) {
+        for (unsigned phase = 0; phase < 8; ++phase) weather.loop();
+        delay(60000);
+    }
+    CHECK(weather.successfulRefreshes() > 0);
+    CHECK(weather.failedRefreshes() == failures);
+    CHECK(weather.getSnapshot().hasData && !weather.getSnapshot().stale);
+    CHECK(sceneFromSnapshot(weather.getSnapshot()).weatherForecastVisuals[0].hasData);
+    WiFiClient::provider = weatherResponse;
+}
+
+static void tests() { parserTests(); numericFieldTests(); dailyHighRetryTests(); httpTests(); skyContinuityTests(); freshnessTests(); automaticRecoveryTests(); lifecycleTests(); }
 int main() { return runTests(tests, "weather/HTTP/lifecycle"); }

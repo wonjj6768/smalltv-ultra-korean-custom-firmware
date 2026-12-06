@@ -12,8 +12,9 @@
 // must not keep the main loop captive simply by supplying one byte at a time.
 class BoundedHttpReader {
    public:
-    static constexpr uint32_t TOTAL_TIMEOUT_MS = 12000;
+    static constexpr uint32_t TOTAL_TIMEOUT_MS = 20000;
     static constexpr uint32_t IDLE_TIMEOUT_MS = 3000;
+    static constexpr uint32_t HEADER_TIMEOUT_MS = 10000;
     static constexpr size_t MAX_BODY_BYTES = 65536;
     enum class Error : uint8_t { None, Headers, Status, Length, Encoding, TotalTimeout, IdleTimeout, Truncated, BodyLimit };
 
@@ -125,7 +126,7 @@ class BoundedHttpReader {
                 fail(Error::TotalTimeout);
                 return -1;
             }
-            if (Timing::elapsed(now, _lastData) >= IDLE_TIMEOUT_MS) {
+            if (Timing::elapsed(now, _lastData) >= (_headersRead ? IDLE_TIMEOUT_MS : HEADER_TIMEOUT_MS)) {
                 fail(Error::IdleTimeout);
                 return -1;
             }

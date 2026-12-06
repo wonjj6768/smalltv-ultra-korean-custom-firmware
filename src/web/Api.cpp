@@ -1255,7 +1255,7 @@ static auto validateKmaPath(const String& path, String& statusLine, String& resu
     client.print(path);
     client.print(F(" HTTP/1.0\r\nHost: "));
     client.print(KMA_VALIDATE_HOST);
-    client.print(F("\r\nUser-Agent: SmallTVUltraKoreanCustomFirmware/1.0\r\nAccept-Encoding: identity\r\nConnection: close\r\n\r\n"));
+    client.print(F("\r\nAccept-Encoding: identity\r\nConnection: close\r\n\r\n"));
     const auto result = readKmaKeyValidation(client, serviceKmaValidation);
     client.stop();
     statusLine = result.httpStatus ? String("HTTP ") + String(result.httpStatus) : String("No valid HTTP response");

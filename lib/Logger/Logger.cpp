@@ -25,6 +25,16 @@
 char* Logger::_logBuffer = nullptr;
 size_t Logger::_head = 0;
 size_t Logger::_count = 0;
+uint32_t Logger::_writtenAt[LOG_BUFFER_MAX_ENTRIES] = {};
+
+void Logger::expireLogs() {
+    while (_count > 0) {
+        const size_t oldest = (_head + LOG_BUFFER_MAX_ENTRIES - _count) % LOG_BUFFER_MAX_ENTRIES;
+        if (static_cast<uint32_t>(millis() - _writtenAt[oldest]) < 86400000UL) break;
+        if (_logBuffer != nullptr) _logBuffer[oldest * LOG_ENTRY_MAX_LEN] = '\0';
+        --_count;
+    }
+}
 
 void Logger::ensureBufferAllocated() {
     if (_logBuffer != nullptr) {
@@ -112,11 +122,13 @@ void Logger::printTime() {
  * @param entry The log entry string
  */
 void Logger::addToBuffer(const char* entry) {
+    expireLogs();
     ensureBufferAllocated();
     if (_logBuffer == nullptr) {
         return;
     }
 
+    _writtenAt[_head] = millis();
     char* slot = _logBuffer + (_head * LOG_ENTRY_MAX_LEN);
     strncpy(slot, entry, LOG_ENTRY_MAX_LEN - 1);
     slot[LOG_ENTRY_MAX_LEN - 1] = '\0';
@@ -133,6 +145,7 @@ void Logger::addToBuffer(const char* entry) {
  * @return String containing all log entries
  */
 String Logger::getLogsAsString() {
+    expireLogs();
     String result;
     result.reserve(_count * 64);
     for (size_t i = 0; i < _count; i++) {
@@ -147,7 +160,7 @@ String Logger::getLogsAsString() {
  *
  * @return Number of log entries in buffer
  */
-size_t Logger::getLogCount() { return _count; }
+size_t Logger::getLogCount() { expireLogs(); return _count; }
 
 /**
  * @brief Get a specific log entry by index (oldest first)
@@ -156,15 +169,11 @@ size_t Logger::getLogCount() { return _count; }
  * @return Pointer to the log entry string, or nullptr if out of range
  */
 const char* Logger::getLogEntry(size_t index) {
+    expireLogs();
     if (index >= _count || _logBuffer == nullptr) {
         return nullptr;
     }
-    size_t actualIndex;
-    if (_count < LOG_BUFFER_MAX_ENTRIES) {
-        actualIndex = index;
-    } else {
-        actualIndex = (_head + index) % LOG_BUFFER_MAX_ENTRIES;
-    }
+    const size_t actualIndex = (_head + LOG_BUFFER_MAX_ENTRIES - _count + index) % LOG_BUFFER_MAX_ENTRIES;
     return _logBuffer + (actualIndex * LOG_ENTRY_MAX_LEN);
 }
 

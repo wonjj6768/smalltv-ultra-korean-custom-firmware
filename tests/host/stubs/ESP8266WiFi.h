@@ -4,6 +4,7 @@ enum { WIFI_STA, WIFI_AP, WIFI_AP_STA, WIFI_MODEM_SLEEP, WIFI_NONE_SLEEP, WL_CON
 struct FakeWiFi {
     bool online = true;
     bool dnsOk = true;
+    unsigned dnsRequests = 0;
     int currentMode = WIFI_STA;
     int sleepMode = WIFI_NONE_SLEEP;
     int reconnects = 0;
@@ -13,7 +14,7 @@ struct FakeWiFi {
     bool flashPersistence = true;
     String lastSsid;
     int status() const { return online ? WL_CONNECTED : 0; }
-    int hostByName(const char*, IPAddress&, uint32_t) { return dnsOk ? 1 : 0; }
+    int hostByName(const char*, IPAddress&, uint32_t) { ++dnsRequests; return dnsOk ? 1 : 0; }
     void persistent(bool enabled) { flashPersistence = enabled; }
     void setAutoReconnect(bool enabled) { autoReconnect = enabled; }
     void setSleepMode(int mode) { sleepMode = mode; }
